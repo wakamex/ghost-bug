@@ -1,4 +1,4 @@
-# ghost-patch
+# ghost-bug
 
 Minimal client-side Python fix proposals and offline benchmark reports for three inventory performance bugs observed in EVE Frontier Cycle 8 (Stillness build 3869583).
 
