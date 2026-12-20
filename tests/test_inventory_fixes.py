@@ -1,0 +1,193 @@
+"""Synthetic unit tests for patches/inventory_fixes.py."""
+
+from __future__ import annotations
+
+import unittest
+from types import SimpleNamespace
+
+from patches.inventory_fixes import (
+    MemoizedVariantDensities,
+    handle_variant_details_changed,
+    should_mark_variant_stale,
+)
+
+IX_LOCATION_ID = 3
+IX_FLAG = 4
+IX_STACK_SIZE = 9
+IX_QUANTITY = 5
+
+
+class _Entry:
+    def __init__(self, item: SimpleNamespace, label: str, panel: object | None) -> None:
+        self.item = item
+        self.label = label
+        self.panel = panel
+
+
+class _FakeContainer:
+    def __init__(self, n_items: int, visible_count: int = 10, fail_update: bool = False) -> None:
+        self.items = [SimpleNamespace(itemID=1000 + i) for i in range(n_items)]
+        self.quantities = {rec.itemID: 10.0 for rec in self.items}
+        nodes = []
+        for idx, rec in enumerate(self.items):
+            panel = SimpleNamespace(loaded_label=f"{rec.itemID}:10.0") if idx < visible_count else None
+            nodes.append(_Entry(rec, f"{rec.itemID}:10.0", panel))
+        self.scroll = SimpleNamespace(sr=SimpleNamespace(nodes=nodes))
+        self.refresh_calls = 0
+        self.update_calls = 0
+        self.fail_update = fail_update
+
+    def UpdateItem(self, rec: SimpleNamespace) -> None:
+        self.update_calls += 1
+        if self.fail_update:
+            raise TypeError("'NoneType' object is not iterable")
+        for entry in self.scroll.sr.nodes:
+            if entry.item.itemID == rec.itemID and entry.panel is not None:
+                entry.panel.loaded_label = f"{rec.itemID}:{self.quantities[rec.itemID]}"
+                entry.label = entry.panel.loaded_label
+
+    def Refresh(self) -> None:
+        self.refresh_calls += 1
+        for entry in self.scroll.sr.nodes:
+            lbl = f"{entry.item.itemID}:{self.quantities[entry.item.itemID]}"
+            entry.label = lbl
+            if entry.panel is not None:
+                entry.panel.loaded_label = lbl
+
+
+class InventoryFixesTest(unittest.TestCase):
+    def test_in_place_update_avoids_full_refresh_and_updates_visible_and_offscreen(self) -> None:
+        cont = _FakeContainer(n_items=50, visible_count=10)
+        cont.quantities[1002] = 42.5
+        cont.quantities[1035] = 99.0
+
+        def refresh_label(rec: SimpleNamespace, entry: _Entry) -> None:
+            entry.label = f"{rec.itemID}:{cont.quantities[rec.itemID]}"
+
+        status = handle_variant_details_changed(
+            cont,
+            [1002, 1035],
+            refresh_offscreen_label=refresh_label,
+        )
+        self.assertEqual(status, "updated_in_place")
+        self.assertEqual(cont.refresh_calls, 0)
+        self.assertEqual(cont.update_calls, 2)
+        self.assertEqual(cont.scroll.sr.nodes[2].panel.loaded_label, "1002:42.5")
+        self.assertEqual(cont.scroll.sr.nodes[35].label, "1035:99.0")
+
+    def test_unrelated_or_empty_item_ids_are_noop(self) -> None:
+        cont = _FakeContainer(n_items=10)
+        self.assertEqual(handle_variant_details_changed(cont, []), "noop")
+        self.assertEqual(handle_variant_details_changed(cont, [99999]), "noop")
+        self.assertEqual(cont.refresh_calls, 0)
+        self.assertEqual(cont.update_calls, 0)
+
+    def test_icon_view_type_error_falls_back_to_refresh(self) -> None:
+        cont = _FakeContainer(n_items=15, fail_update=True)
+        cont.quantities[1004] = 77.0
+        errors: list[Exception] = []
+        status = handle_variant_details_changed(
+            cont,
+            [1004],
+            on_fallback_error=errors.append,
+        )
+        self.assertEqual(status, "fallback_refresh")
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], TypeError)
+        self.assertEqual(cont.refresh_calls, 1)
+        self.assertEqual(cont.scroll.sr.nodes[4].panel.loaded_label, "1004:77.0")
+
+    def test_skip_mark_stale_only_for_pure_location_or_flag_moves(self) -> None:
+        self.assertFalse(
+            should_mark_variant_stale(
+                {IX_LOCATION_ID: 123},
+                is_neotype=True,
+                location_key=IX_LOCATION_ID,
+                flag_key=IX_FLAG,
+            )
+        )
+        self.assertFalse(
+            should_mark_variant_stale(
+                {IX_FLAG: 5},
+                is_neotype=True,
+                location_key=IX_LOCATION_ID,
+                flag_key=IX_FLAG,
+            )
+        )
+        self.assertFalse(
+            should_mark_variant_stale(
+                {IX_LOCATION_ID: 123, IX_FLAG: 5},
+                is_neotype=True,
+                location_key=IX_LOCATION_ID,
+                flag_key=IX_FLAG,
+            )
+        )
+        self.assertTrue(
+            should_mark_variant_stale(
+                {IX_STACK_SIZE: 40},
+                is_neotype=True,
+                location_key=IX_LOCATION_ID,
+                flag_key=IX_FLAG,
+            )
+        )
+        self.assertTrue(
+            should_mark_variant_stale(
+                {IX_LOCATION_ID: 123, IX_STACK_SIZE: 40},
+                is_neotype=True,
+                location_key=IX_LOCATION_ID,
+                flag_key=IX_FLAG,
+            )
+        )
+        self.assertTrue(
+            should_mark_variant_stale(
+                {IX_QUANTITY: 40},
+                is_neotype=True,
+                location_key=IX_LOCATION_ID,
+                flag_key=IX_FLAG,
+            )
+        )
+        self.assertFalse(
+            should_mark_variant_stale(
+                {IX_STACK_SIZE: 40},
+                is_neotype=False,
+                location_key=IX_LOCATION_ID,
+                flag_key=IX_FLAG,
+            )
+        )
+
+    def test_memoized_variant_densities_repeat_and_sliding_windows(self) -> None:
+        calls = 0
+        requested_total = 0
+
+        def fake_fetch(ids: list[int]) -> dict[int, float]:
+            nonlocal calls, requested_total
+            calls += 1
+            requested_total += len(ids)
+            return {vid: round(0.5 + (vid % 100) * 0.01, 4) for vid in ids}
+
+        # Repeat reload of same 12 variants: 10 reloads -> 1 RPC, 12 lookups.
+        memo = MemoizedVariantDensities(fake_fetch)
+        base = list(range(100, 112))
+        expected = {vid: round(0.5 + (vid % 100) * 0.01, 4) for vid in base}
+        for _ in range(10):
+            self.assertEqual(memo(base), expected)
+        self.assertEqual(calls, 1)
+        self.assertEqual(requested_total, 12)
+
+        # Sliding window of 12 shifting by 3 across 10 reloads -> 10 RPCs, 39 lookups.
+        calls = 0
+        requested_total = 0
+        memo.clear()
+        for step in range(10):
+            window = list(range(step * 3, step * 3 + 12))
+            got = memo(window)
+            self.assertEqual(
+                got,
+                {vid: round(0.5 + (vid % 100) * 0.01, 4) for vid in window},
+            )
+        self.assertEqual(calls, 10)
+        self.assertEqual(requested_total, 39)
+
+
+if __name__ == "__main__":
+    unittest.main()
