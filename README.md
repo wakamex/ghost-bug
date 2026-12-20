@@ -6,7 +6,9 @@ This repository does not ship a client patcher, binary, or memory editor, and re
 
 ## Motivation and summary results
 
-Players in Cycle 8 report severe User Interface (UI) lag whenever inventory windows remain open during active mining, fuel consumption, or crafting (lag that disappears as soon as the inventory window is closed), alongside multi-second inventory Remote Procedure Call (RPC) delays on looting and cargo moves. Investigating build 3869583 identified three small client-side Python defects (under 70 lines combined to fix) that cause O(N) UI rebuild stalls per stack tick and unnecessary follow-up RPCs to invbroker.
+Players in Cycle 8 report two distinct performance symptoms: User Interface (UI) lag that disappears when inventory and other windows are closed, and 20 to 60 s server-side stalls on looting and cargo moves. Investigating build 3869583 identified three small client-side Python defects (under 70 lines combined to fix) that cause periodic O(N) UI-thread rebuild hitches on every neoType stack change and unnecessary follow-up Remote Procedure Calls (RPCs) to invbroker.
+
+Scope boundary: these three fixes eliminate periodic per-tick UI-thread rebuild stalls (54 to 156 ms per stack change in details view before GPU draw) and redundant client-to-invbroker RPCs. They do not explain or fix any continuous per-frame Graphics Processing Unit (GPU) rendering cost of open CarbonUI windows between ticks, and they do not fix the separate 20 to 60 s server-side MultiAdd / invbroker contention observed on live Stillness. Live client Frames Per Second (FPS) before/after testing during active mining or heavy crafting has not been run yet.
 
 All three fixes were evaluated offline against the unmodified build 3869583 client Python modules and the client's headless stub renderer on native Windows, with each fix applied only as an in-memory runtime overlay during testing so no client files were altered.
 
@@ -20,7 +22,7 @@ All three fixes were evaluated offline against the unmodified build 3869583 clie
 | 3. Memoize variant densities | frontier/inventory/client/network_inventory.py (_variant_densities) | 10 reloads of same 12 variants | 10 GetLoadedVariantDetails RPCs / 120 variants | 1 RPC / 12 variants | -90.0% RPCs and lookups |
 | 3. Memoize variant densities | same | 10 reloads of 12 variants, sliding by 3 each reload | 10 RPCs / 120 variants | 10 RPCs / 39 variants | -67.5% variant lookups |
 
-The native Windows headless UI timing for Fix 1 measures Python execution, CarbonUI scroll/layout work, and native Tr2FontMeasurer calls on the client's windowless stub renderer, excluding Graphics Processing Unit (GPU) draw cost. Even before GPU rendering, a single stack tick stalls the UI thread for 54 to 156 ms (3 to 9 frames at 60 Frames Per Second (FPS)), with 72% of that time spent in Tr2FontMeasurer re-measuring rebuilt rows.
+The native Windows headless UI timing for Fix 1 measures Python execution, CarbonUI scroll/layout work, and native Tr2FontMeasurer calls on the client's windowless stub renderer, excluding GPU draw cost. Even before GPU rendering, a single stack tick stalls the UI thread for 54 to 156 ms (3 to 9 dropped frames at 60 FPS per tick per open details-view container), with 72% of that time spent in Tr2FontMeasurer re-measuring rebuilt rows.
 
 ## Applying the three fixes upstream
 
