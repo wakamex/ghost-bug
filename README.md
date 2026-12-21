@@ -4,9 +4,9 @@ Client-side Python fix proposals and benchmarks for Cycle 8 inventory lag in EVE
 
 This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase.
 
-## Impact across all active fixes (Fixes 1 to 6, 8 to 11; Fix 7 retired)
+## Impact across all active fixes (Fixes 1 to 6, 8 to 10; Fix 7 retired)
 
-Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using offline runtime overlays without modifying installed files, plus a live Stillness A/B confirmation for Fixes 1, 4, 6, 8a, and 9). Fixes 1 to 6, 9, and 10 affect all players; Fixes 8 and 11 affect clients with Ghost Protocol (external programs) enabled. Fix 7 (gc.freeze) was retired after live gc.callbacks inspection confirmed CCP already ships frontier.gc_freeze.client.service (540,494 frozen objects observed live).
+Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using offline runtime overlays without modifying installed files, plus a live Stillness A/B confirmation for Fixes 1, 4, 6, 8a, and 9). Fixes 1 to 6, 9, and 10 affect all players; Fix 8 affects clients with Ghost Protocol (external programs) enabled. Fix 7 (gc.freeze) was retired after live gc.callbacks inspection confirmed CCP already ships frontier.gc_freeze.client.service (540,494 frozen objects observed live).
 
 | Fix | Trigger | What changes for the player | Measured gain |
 | --- | --- | --- | --- |
@@ -20,9 +20,8 @@ Each fix below was measured independently against unmodified EVE Frontier build 
 | 8. Incremental NearbyWatch + TypeInfo cache (Ghost Protocol) | Every 0.5 s NearbyWatch / list_nearby scan | Diffs ballpark.balls IDs instead of IterBallIdsByDistance + 6 evetypes lookups per asteroid | 102.6 -> 0.36 ms at 3,000 balls (282x, native Windows) |
 | 9. Guard NaN / backward-dt springs | Poisoned HUD SpringDampedValue (e.g. AttitudeAxis) | Stops permanent per-frame exception + Sentry serialization loop | Live Stillness: 17.0 -> 24.8 FPS (+46%), p99 161 -> 81 ms, >100 ms stalls 27 -> 1 |
 | 10. Release viewport refs in geo2.Vec3Project | Projected 3D HUD/callout/camera points (every frame) | Eliminates 10+ GiB / 300 M-object native refcount memory leak | 4.00 -> 0.00 leaked 32-byte blocks per call (-100%) |
-| 11. Frame-cache LiveGameContext.modules (Ghost Protocol) | Commands and watchers calling ctx.modules() (~20 call sites) | Reuses modules() per active creation for 15 ms (< 1 frame), cleared on _issue | Avoids redundant 32 ms get_live_state rebuilds within a frame (9/9 offline tests pass; live py-spy A/B pending) |
 
-Not covered by these fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details.
+Not covered by these fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details (including tested candidates retired after live verification).
 
 ## Measured details
 
@@ -189,17 +188,9 @@ Change (upstream C++): call Py_DECREF on each object returned by PySequence_GetI
 
 Runtime workaround (patches/inventory_fixes.py and runtime/apply_fixes.py): wrap geo2.Vec3Project to pass one cached 6-tuple per distinct viewport (capped at 64 entries) so extra references accumulate harmlessly on the cached objects instead of stranding new heap objects (0.00 leaked blocks per call, identical output across 50 projected points).
 
-### Fix 11: Short-TTL per-creation cache for LiveGameContext.modules (Ghost Protocol)
-
-Where: client_api/client/game_context.py, methods LiveGameContext.modules and LiveGameContext._issue.
-
-Current behavior: LiveGameContext.modules() rebuilds every module's full live state on every call (ModuleActionProvider.get_live_state for active effect, reload, online state, timer, loaded charge, and cooldown, followed by is_online and is_active recomputing parts of it, and crystal state again). Roughly 20 command and watcher call sites (combat/nearby watchers, get_beam_state, list_modules, cast and mining checks) invoke ctx.modules(), often several times within one frame. Live Tracy Python-zone profiling measured 32 ms per call across 13 calls in 5 s (224 of 227 ms inside get_live_state).
-
-Change: cache LiveGameContext.modules() per active creation ID for 15 ms (under one 60 Hz frame), returning a shallow list copy on each call (ModuleState items are frozen dataclasses), and invalidate the cache immediately whenever LiveGameContext._issue runs (preserving _issue as a staticmethod) so actions never see a stale pre-action read.
-
 ## Repository contents
 
-- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 6 and 8 to 11, including off-screen label refresh (Fix 1), mutation-safe list copies (Fix 4), bounded parallel container prefetch (Fix 5), targeted Digital Chemistry description eviction (Fix 6), incremental NearbyWatch diff + static TypeInfo memoization (Fix 8), SpringDampedState numeric/NaN guards (Fix 9), CachedViewportProject workaround (Fix 10), and FrameCachedModules (Fix 11).
+- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 6 and 8 to 10, including off-screen label refresh (Fix 1), mutation-safe list copies (Fix 4), bounded parallel container prefetch (Fix 5), targeted Digital Chemistry description eviction (Fix 6), incremental NearbyWatch diff + static TypeInfo memoization (Fix 8), SpringDampedState numeric/NaN guards (Fix 9), and CachedViewportProject workaround (Fix 10).
 - tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all reference helpers, fallback paths, cache invalidation, partial failures, concurrency batching, and NaN/backward-dt spring guards.
 - TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle (Fixes 4 and 5), Digital Chemistry oracle (Fix 6), GC calibration (Fix 7), Ghost Protocol NearbyWatch oracle (Fix 8), SpringDampedValue NaN oracle + live py-spy profile (Fix 9), and live Stillness DXGI/xperf context.
 

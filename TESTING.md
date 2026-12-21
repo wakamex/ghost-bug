@@ -194,18 +194,13 @@ Root cause and offline verification against the identical build 3869583 _geo2.py
 
 Caveat: Fix 10 is confirmed offline against the exact shipped _geo2.pyd binary. Live runtime confirmation during a crowded viewport-projection burst has not yet been captured (a 10 s tracemalloc diff probe in empty open space showed zero Vec3Project calls, consistent with the leak firing only when projecting callouts/overlays/SceneContainer viewports). The proper upstream fix is calling Py_DECREF on all 6 PySequence_GetItem references in _geo2.pyd.
 
-## Ghost Protocol LiveGameContext.modules frame cache (Fix 11)
+## Ghost Protocol LiveGameContext.modules frame cache (Fix 11, tested and retired)
 
-Live Tracy Python-zone profiling (5 s, Inventory open, parked) measured LiveGameContext.modules() at 32 ms per call across 13 calls in 5 s, with 224 of 227 ms inside ModuleActionProvider.get_live_state (loaded charge, active effect, reload, online state, timer, cooldown), invoked from roughly 20 command and watcher call sites.
+Tested live on Stillness (60 s non-blocking py-spy at 100 Hz before vs after applying a 15 ms per-creation cache on LiveGameContext.modules(), cleared on _issue, while parked with normal external polling) and retired for lack of measured live gain:
 
-Offline verification (9/9 unit checks against the client's LiveGameContext.modules and _issue):
-
-- Reuses one computation inside the 15 ms TTL window for the same active creation.
-- Returns equal, independent list copies so caller mutations never leak into the cache.
-- Recomputes after TTL expiry, on active-creation change, or immediately after LiveGameContext._issue (preserving _issue as a staticmethod).
-- Undo restores both LiveGameContext.modules and LiveGameContext._issue cleanly.
-
-Live 60 s non-blocking py-spy before/after confirmation on Stillness is queued behind pilot approval.
+- Before (867 samples): LiveGameContext.modules() = 27 / 867 (3.11%; 22/27 from HealthWatch.step in combat.py), get_live_state = 15 / 867 (1.73%).
+- After (842 samples, verified active): LiveGameContext.modules() = 33 / 842 (3.92%), get_live_state = 9 / 842 (1.07%, within small-sample noise).
+- Reason retired: 81.5% of live modules() samples came from HealthWatch.step firing on its periodic timer (~500 ms+ apart, well outside a 15 ms TTL), and all of modules() accounts for only ~3% of Python samples. Removed from patches and runtime manifest.
 
 ## Live Stillness baseline context (2026-12-20 and 2026-12-21, build 3869583)
 
