@@ -2,7 +2,7 @@
 
 Client-side Python fix proposals and benchmarks for Cycle 8 inventory lag in EVE Frontier (Stillness build 3869583).
 
-This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase.
+This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase. Live in-memory A/B verification used our separate Fenris-only QA loader at https://github.com/wakamex/ghost-patcher (do not run on live servers unless you work for Fenris; modifying a running client violates the EULA).
 
 ## Impact across all nine fixes
 
@@ -79,7 +79,7 @@ Live py-spy on Stillness confirmed why the incremental diff matters: caching typ
 
 ### Live Stillness client A/B verification (Fixes 1, 4, 6, 8, and 9 applied live in memory)
 
-Measured as one consecutive A/B pair on a live 37+ hour Stillness session (windows closed, ship stationary in shade; one 60 s non-blocking py-spy at 100 Hz and one 30 s DXGI Present capture before vs after applying the revertable runtime overlay in memory, then cleanly reverted):
+Measured as one consecutive A/B pair on a live 37+ hour Stillness session (windows closed, ship stationary in shade; one 60 s non-blocking py-spy at 100 Hz and one 30 s DXGI Present capture before vs after applying the revertable runtime overlay in memory via https://github.com/wakamex/ghost-patcher, then cleanly reverted):
 
 | Metric | Before overlay | After overlay | Change |
 | --- | --- | --- | --- |

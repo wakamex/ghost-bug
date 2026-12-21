@@ -147,7 +147,7 @@ Offline verification on the client's unmodified graviton.spring_damped_value.Spr
 | Infinite goal, then finite goal 0.2 | Value NaN, never settles, 600 signals (1/frame forever) | Value 0.2, settles cleanly, 133 signals |
 | Clock stepped backward just under 1/omega | Huge excursion (~1e9 scale), 203 signals before settling | Backward step skipped, settles cleanly, 161 signals |
 
-Live Stillness A/B proof (via ghost-patcher v0.1.1, Fixes 1, 4, 6, 8a, 9 applied in-memory on the running 37+ h Stillness client with all UI windows closed and stationary in shade, then cleanly reverted; one consecutive 60 s non-blocking py-spy + 30 s DXGI Present capture before and after):
+Live Stillness A/B proof (via https://github.com/wakamex/ghost-patcher, applying Fixes 1, 4, 6, 8a, 9 from the v0.1.1 overlay in memory on the running 37+ h Stillness client with all UI windows closed and stationary in shade, then cleanly reverting; one consecutive 60 s non-blocking py-spy + 30 s DXGI Present capture before and after):
 
 | Metric (live Stillness, 30 s DXGI + 60 s py-spy) | Before patch | After patch | Change |
 | --- | --- | --- | --- |
