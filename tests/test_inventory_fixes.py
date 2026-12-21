@@ -10,6 +10,7 @@ from patches.inventory_fixes import (
     MemoizedVariantDensities,
     SharedCargoViewCache,
     evict_changed_descriptions,
+    guarded_spring_step,
     handle_variant_details_changed,
     prefetch_missing_containers,
     should_mark_variant_stale,
@@ -349,6 +350,35 @@ class InventoryFixesTest(unittest.TestCase):
         memo.clear()
         memo(100)
         self.assertEqual(lookups, 16)
+
+    def test_guarded_spring_step_blocks_nan_poisoning_and_backward_dt_excursions(self) -> None:
+        import math
+
+        def ship_step(dt: float, value: float, speed: float, goal: float, omega: float) -> tuple[float, float]:
+            next_speed = (speed - (omega**2) * dt * (value - goal)) / ((1.0 + omega * dt) ** 2)
+            next_value = value + dt * next_speed
+            return next_value, next_speed
+
+        # Non-finite goal is rejected without poisoning finite state.
+        v, s, settled = guarded_spring_step(
+            dt_seconds=1 / 60, value=0.1, speed=0.0, goal=float("inf"), omega=10.0, step_fn=ship_step
+        )
+        self.assertEqual((v, s, settled), (0.1, 0.0, False))
+
+        # Already-NaN state snaps cleanly to finite goal and settles.
+        v, s, settled = guarded_spring_step(
+            dt_seconds=1 / 60, value=float("nan"), speed=float("nan"), goal=0.2, omega=10.0, step_fn=ship_step
+        )
+        self.assertEqual((v, s, settled), (0.2, 0.0, True))
+
+        # Backward dt near -1/omega (-0.099999 s for omega=10) explodes unguarded, skipped when guarded.
+        raw_v, _ = ship_step(-0.099999, 0.1, 0.0, 0.2, 10.0)
+        self.assertGreater(abs(raw_v), 1e8)
+        v, s, settled = guarded_spring_step(
+            dt_seconds=-0.099999, value=0.1, speed=0.0, goal=0.2, omega=10.0, step_fn=ship_step
+        )
+        self.assertEqual((v, s, settled), (0.1, 0.0, False))
+        self.assertTrue(math.isfinite(v))
 
 
 if __name__ == "__main__":

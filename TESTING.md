@@ -140,6 +140,19 @@ Live Stillness closed-window confirmation (20 s read-only DXGI Present CSV, 479 
 - 7 of 7 external-client 3 s list_nearby + list_cargo + list_overview + get_beam_state batches lined up with 120.5 to 153.6 ms DXGI stalls within -21 to +40 ms (accounting for 7 of all 10 frames >100 ms in the 20 s window).
 - Between those 3 s batches, exact 500 ms clockwork 67 to 72 ms hitches fired back-to-back, matching NearbyWatch.step at ~2,000+ ballpark objects (type_info accounts for 80 to 85% of the step cost and is shared by list_nearby, list_overview, and command_helpers).
 
+## SpringDampedValue NaN / Sentry serialization loop (Fix 9)
+
+Live evidence: a 60 s read-only non-blocking py-spy sampling profile (100 Hz, 3,671 main-thread samples, zero process pauses, all UI windows closed) on live exefile.exe showed 17.5% of the entire main thread inside signals -> logging.exception -> Sentry LoggingIntegration (serialize/_serialize_node alone was 13.8%, plus format_timestamp 1.8% and linecache.updatecache 0.9%) on every frame because AttitudeAxis._on_value_smoothed_changed was receiving NaN from a poisoned SpringDampedValue (value_before = -1.99e9, value = NaN).
+
+Offline verification on the client's unmodified graviton.spring_damped_value.SpringDampedValue with a controlled clock (600 simulated frames):
+
+| Test case | Shipped (600 frames) | With Fix 9 (600 frames) |
+| --- | --- | --- |
+| Infinite goal, then finite goal 0.2 | Value NaN, never settles, 600 signals (1/frame forever) | Value 0.2, settles cleanly, 133 signals |
+| Clock stepped backward just under 1/omega | Huge excursion (~1e9 scale), 203 signals before settling | Backward step skipped, settles cleanly, 161 signals |
+
+Caveat: the live log message identified AttitudeAxis._on_value_smoothed_changed as the failing signal handler and py-spy measured the 17.5% main-thread Sentry serialization cost directly, while the exact exception class raised inside needle positioning on NaN was not captured in the sampled frames.
+
 ## Live Stillness baseline context (2026-12-20 and 2026-12-21, build 3869583)
 
 Three read-only observations on live Stillness explain how these client defects interact with overall client frame pacing and server load:

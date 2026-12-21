@@ -4,9 +4,9 @@ Client-side Python fix proposals and benchmarks for Cycle 8 inventory lag in EVE
 
 This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase.
 
-## Impact across all eight fixes
+## Impact across all nine fixes
 
-Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using offline runtime overlays without modifying installed files). Fixes 1 to 7 affect all players; Fix 8 affects clients with Ghost Protocol (external programs) enabled.
+Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using offline runtime overlays without modifying installed files). Fixes 1 to 7 and Fix 9 affect all players; Fix 8 affects clients with Ghost Protocol (external programs) enabled.
 
 | Fix | Trigger | What changes for the player | Measured gain |
 | --- | --- | --- | --- |
@@ -18,8 +18,9 @@ Each fix below was measured independently against unmodified EVE Frontier build 
 | 6. Keep material descriptions | Stack change with Digital Chemistry open | Stops re-evaluating every stack's traits across all 263 recipes | 545 -> 87 ms native / 380 -> 64 ms Wine (-84%) |
 | 7. Freeze startup objects (gc.freeze) | Long sessions (CPython 3.12 gen2 GC) | Removes startup/static objects from full-collection pauses | 93 -> ~0 ms baseline at startup (0.31 M objs) |
 | 8. Cache static TypeInfo (Ghost Protocol) | Every 0.5 s NearbyWatch / list_nearby scan | Stops repeating 6 evetypes lookups per ball before skipping asteroids | 89 -> 14 ms at 3,000 balls (-84%, Wine) |
+| 9. Guard NaN / backward-dt springs | Poisoned HUD SpringDampedValue (e.g. AttitudeAxis) | Stops permanent per-frame exception + Sentry serialization loop | 17.5% main-thread CPU (600/600 -> settled) |
 
-Not covered by these eight fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details.
+Not covered by these nine fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details.
 
 ## Measured details
 
@@ -154,11 +155,19 @@ Current behavior: NearbyWatch.step runs every 0.5 s over every ball in the ballp
 
 Change: cache static TypeInfo per type_id for the session (cuts NearbyWatch.step by ~84%: 89 -> 14 ms at 3,000 balls). A small further win is skipping asteroid category balls before calling ball_item.
 
+### Fix 9: Guard non-finite values and backward dt in graviton.spring_damped_value.SpringDampedState
+
+Where: graviton/spring_damped_value.py, class SpringDampedState (update and goal setter).
+
+Current behavior: SpringDampedState.update checks only is_almost_zero(dt.total_seconds()) (not dt <= 0), while spring_step_float divides by (1 + omega * dt)**2, allowing huge excursions if simulation time steps backward near -1/omega. Worse, if a non-finite goal or step ever sets _value = NaN, both is_close(NaN, goal) and is_close(NaN, value_before) return False forever. On a live client, AttitudeAxis._on_value_smoothed_changed raised on every single frame forever, causing signals to call logging.exception and Sentry's logging integration to serialize ~100 breadcrumbs per frame (17.5% of total main-thread CPU; serialize/_serialize_node alone was 13.8%) even though monolithsentry throttled the upload.
+
+Change: refuse non-finite goals, restart/skip updates when dt <= 0, and if a step produces a non-finite value or speed, snap _value = _goal, _speed = zero, and stop the spring. Logging repeating signal exceptions once instead of every frame is also worth adding in signals.
+
 ## Repository contents
 
-- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 6 and Fix 8, including off-screen label refresh (Fix 1), mutation-safe list copies (Fix 4), bounded parallel container prefetch (Fix 5), targeted Digital Chemistry description eviction (Fix 6), and static TypeInfo memoization (Fix 8).
-- tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all reference helpers, fallback paths, cache invalidation, partial failures, and concurrency batching.
-- TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle (Fixes 4 and 5), Digital Chemistry oracle (Fix 6), GC calibration (Fix 7), Ghost Protocol NearbyWatch oracle (Fix 8), and live Stillness DXGI/xperf context.
+- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 6, 8, and 9, including off-screen label refresh (Fix 1), mutation-safe list copies (Fix 4), bounded parallel container prefetch (Fix 5), targeted Digital Chemistry description eviction (Fix 6), static TypeInfo memoization (Fix 8), and SpringDampedState numeric/NaN guards (Fix 9).
+- tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all reference helpers, fallback paths, cache invalidation, partial failures, concurrency batching, and NaN/backward-dt spring guards.
+- TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle (Fixes 4 and 5), Digital Chemistry oracle (Fix 6), GC calibration (Fix 7), Ghost Protocol NearbyWatch oracle (Fix 8), SpringDampedValue NaN oracle + live py-spy profile (Fix 9), and live Stillness DXGI/xperf context.
 
 ## Running local tests
 

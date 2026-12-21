@@ -257,3 +257,41 @@ class MemoizedTypeInfo:
 
     def clear(self) -> None:
         self._cache.clear()
+
+
+def guarded_spring_step(
+    *,
+    dt_seconds: float,
+    value: float,
+    speed: float,
+    goal: float,
+    omega: float,
+    step_fn: Callable[[float, float, float, float, float], tuple[float, float]],
+) -> tuple[float, float, bool]:
+    """Drop-in numeric guard for `graviton.spring_damped_value.SpringDampedState.update`.
+
+    Prevents a `SpringDampedValue` from entering a permanent `NaN` state that never
+    stabilizes (`is_close(NaN, goal)` is always False) and fires `on_value_changed(NaN)`
+    on every frame forever:
+    - Rejects non-finite goals (snapping only if current state is also non-finite).
+    - Skips negative or zero `dt_seconds` (prevents `(1 + omega * dt)**2` blow-ups if
+      simulation time steps backward near `-1 / omega`).
+    - If `step_fn` produces a non-finite value or speed, snaps `value = goal`, `speed = 0.0`,
+      and signals `settled = True` so the runtime removes the spring from active updates.
+
+    Returns `(next_value, next_speed, settled)`.
+    """
+    import math
+
+    if not math.isfinite(goal):
+        if math.isfinite(value) and math.isfinite(speed):
+            return value, speed, False
+        return 0.0, 0.0, True
+    if not math.isfinite(value) or not math.isfinite(speed):
+        return goal, 0.0, True
+    if dt_seconds <= 0.0:
+        return value, speed, False
+    next_value, next_speed = step_fn(dt_seconds, value, speed, goal, omega)
+    if not math.isfinite(next_value) or not math.isfinite(next_speed):
+        return goal, 0.0, True
+    return next_value, next_speed, False
