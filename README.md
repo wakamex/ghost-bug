@@ -4,24 +4,46 @@ Client-side Python fix proposals and benchmarks for Cycle 8 inventory lag in EVE
 
 This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase.
 
-## FPS and freeze impact at a glance
+## Results at a glance
 
-Measured on Windows (NVIDIA GeForce RTX 3080, 3840 x 2160, 60 Hz vsync = 16.7 ms frame budget) using the client's own DirectX 11 renderer offline (Fix 1) and the unmodified client Python inventory stack (Fixes 2 to 5).
+Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using runtime overlays offline, never modifying installed files). They attack three separate player-visible bottlenecks:
 
-| Case | Shipped | Fixed | Impact |
+1. Per-tick UI frame freezes while Inventory is open (Fix 1, plus Fix 2 stopping pure moves from triggering those ticks).
+2. Multi-second hang when opening Inventory on a multi-container ship (Fix 5).
+3. Redundant client RPCs and duplicate full-ship cargo rescans (Fixes 2, 3, and 4).
+
+### 1. Frame time while Inventory is open (Fix 1 alone, DX11 4K at 60 Hz)
+
+Measured on Windows (NVIDIA GeForce RTX 3080, 3840 x 2160, 60 Hz vsync = 16.7 ms frame budget) using the client's own DirectX 11 renderer offline in details view. Steady-state FPS with Inventory open and no stack changes is unchanged at 60.0 FPS (16.7 ms); the lag is the frame freeze on each stack-change tick:
+
+| Workload | Shipped | With Fix 1 | Dropped 60 Hz frames |
 | --- | --- | --- | --- |
-| Inventory open, idle (DX11 4K, 60 Hz) | 60.0 FPS (16.7 ms) | 60.0 FPS (16.7 ms) | 0 FPS loss at idle |
-| 1 stack tick, 50 stacks (Fix 1, DX11 4K) | 106 ms (~5 dropped frames) | 16.4 ms p50 (0 dropped) | Smooth 60 FPS |
-| 1 stack tick, 300 stacks (Fix 1, DX11 4K) | 189 ms (~10 dropped frames) | 16.9 ms (0 dropped, 18.7 max) | 60 FPS vs ~40 to 50 FPS churn |
-| Pure moves, neoType stacks (Fix 2) | 30 refetches / 30 changes | 10 refetches | -100% pure-move RPCs |
-| Variant density reload, 12 types (Fix 3) | 10 RPCs / 120 lookups | 1 RPC / 12 lookups | -90% RPCs |
-| 30-container ship, per change (Fix 4, Wine) | ~35 ms (5 scans) | ~8 ms (1 scan) | -77% scan work |
-| Cold open, 30-container ship (Fix 5, 100 ms RTT) | 12.53 s (123 serial RPCs) | 0.73 s (~7 RTTs deep) | 17.2x faster open |
+| Idle open (50 or 300 stacks, no ticks) | 16.7 ms (60 FPS) | 16.7 ms (60 FPS) | 0 -> 0 |
+| Stack-change tick, 50 stacks open | 106.0 ms mean | 16.4 ms p50 (22.1 mean*) | ~5 -> 0 |
+| Stack-change tick, 300 stacks open | 189.1 ms mean | 16.9 ms mean (18.7 max) | ~10 -> 0 |
 
-What these fixes do and do not cover:
+*One 128.9 ms outlier at 50 stacks came from the offline harness lazily starting the log service on the first call; N = 300 had zero outliers across 20 ticks.
 
-- Covered: per-tick UI freezes while Inventory is open (Fix 1), unnecessary variant RPCs (Fixes 2 and 3), duplicate multi-container rescans per item change (Fix 4), and sequential multi-container open hangs (Fix 5).
-- Not covered: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and separate long-session baseline client CPU saturation (main-thread Python/GC and TBB worker-thread spin even with all windows closed).
+### 2. Cold inventory open time on multi-container ships (Fix 5 alone, 100 ms RTT)
+
+Measured with the unmodified client inventory stack against a tasklet-overlapping fake server (100 ms per server round trip, 8 stacks per container). Cold open (first open, session change, or after cache invalidation) makes 4N + 3 sequential server calls as shipped:
+
+| Containers | Shipped | With Fix 5 | Speedup |
+| --- | --- | --- | --- |
+| 2 | 1.12 s | 0.71 s | 1.6x |
+| 10 | 4.37 s | 0.71 s | 6.1x |
+| 20 | 8.43 s | 0.72 s | 11.7x |
+| 30 | 12.53 s | 0.73 s | 17.2x |
+
+### 3. Avoidable RPCs and duplicate scans (Fixes 2, 3, and 4, each tested independently)
+
+| Fix | What it counts | Shipped | Fixed | Reduction |
+| --- | --- | --- | --- | --- |
+| Fix 2 | Variant refetches (20 moves + 10 qty changes) | 30 calls | 10 calls | -100% on pure moves |
+| Fix 3 | Density RPCs (10 reloads of same 12 types) | 10 calls | 1 call | -90% |
+| Fix 4 | Full-ship cargo scans per change (30 containers) | 5 scans (~35 ms Wine) | 1 scan (~8 ms Wine) | -77% scan time |
+
+Not covered by these five fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and separate long-session baseline client CPU saturation (main-thread Python/GC and TBB worker-thread spin even with all windows closed). See TESTING.md for full details.
 
 ## Applying the fixes upstream
 
