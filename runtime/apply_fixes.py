@@ -312,22 +312,143 @@ def _apply_fix7_gc_freeze():
 def _apply_fix8_nearby_type_cache():
     from client_api.client.game_context import LiveGameContext
 
-    shipped = LiveGameContext.type_info
+    shipped_ti = LiveGameContext.type_info
     cache: dict[Any, Any] = {}
 
     def type_info(self, type_id):
         try:
             info = cache.get(type_id)
             if info is None:
-                info = cache[type_id] = shipped(self, type_id)
+                info = cache[type_id] = shipped_ti(self, type_id)
             return info
         except Exception:
-            return shipped(self, type_id)
+            return shipped_ti(self, type_id)
 
     LiveGameContext.type_info = type_info
 
+    # Also upgrade NearbyWatch.step to incremental ball-ID set diff over ballpark.balls
+    # when client_api.client.events.nearby is available, falling back cleanly on any error.
+    nearby_mod = None
+    shipped_step = None
+    try:
+        from client_api.client.events import nearby as nearby_mod
+
+        shipped_step = nearby_mod.NearbyWatch.step
+
+        def step(self, ctx, now):
+            try:
+                if now < self.next_read:
+                    return []
+                self.next_read = now + nearby_mod.STATE_INTERVAL
+                ballpark = ctx._ego_ballpark() if ctx.ballpark_current() else None
+                system_id = ctx.solar_system_id()
+                if ballpark is None:
+                    self.known = None
+                    self._ignored_balls = set()
+                    self.system_id = None
+                    return []
+                balls_map = getattr(ballpark, "balls", None)
+                ego_id = getattr(ballpark, "ego", None)
+                if balls_map is None or ego_id is None:
+                    self.next_read = now
+                    return shipped_step(self, ctx, now)
+                if system_id != self.system_id:
+                    self.known = None
+                    self._ignored_balls = set()
+                    self.system_id = system_id
+
+                live_ids = {bid for bid in balls_map if bid > 0 and bid != ego_id}
+                ignored = getattr(self, "_ignored_balls", None)
+                if ignored is None:
+                    ignored = self._ignored_balls = set()
+                ignored &= live_ids
+
+                prev_known = self.known
+                if prev_known is None:
+                    current = {}
+                    for bid in live_ids:
+                        if not ctx._bracketable(ballpark, bid):
+                            continue
+                        item = ctx.ball_item(bid)
+                        if item is None:
+                            continue
+                        info = ctx.type_info(item.type_id)
+                        if (
+                            info.group_id in nearby_mod.NON_INTERACTABLE_GROUPS
+                            or info.category_id == nearby_mod.ASTEROID_CATEGORY
+                        ):
+                            ignored.add(bid)
+                            continue
+                        current[bid] = item.type_id
+                    self.known = current
+                    return []
+
+                current = {bid: tid for bid, tid in prev_known.items() if bid in live_ids}
+                added = []
+                for bid in live_ids - prev_known.keys() - ignored:
+                    if not ctx._bracketable(ballpark, bid):
+                        continue
+                    item = ctx.ball_item(bid)
+                    if item is None:
+                        continue
+                    info = ctx.type_info(item.type_id)
+                    if (
+                        info.group_id in nearby_mod.NON_INTERACTABLE_GROUPS
+                        or info.category_id == nearby_mod.ASTEROID_CATEGORY
+                    ):
+                        ignored.add(bid)
+                        continue
+                    try:
+                        surface = float(ballpark.DistanceBetween(ego_id, bid))
+                    except Exception:
+                        continue
+                    current[bid] = item.type_id
+                    added.append((surface, bid, item, info))
+
+                self.known = current
+                added.sort(key=lambda row: row[1])
+                fired = [
+                    (
+                        nearby_mod.object_added,
+                        {
+                            "ball_id": bid,
+                            "item_id": item.item_id,
+                            "type_id": item.type_id,
+                            "type_name": info.type_name,
+                            "group_name": info.group_name,
+                            "category_name": info.category_name,
+                            "owner_id": item.owner_id or 0,
+                            "distance": float(surface),
+                        },
+                    )
+                    for surface, bid, item, info in added
+                ]
+                for bid, tid in sorted(prev_known.items()):
+                    if bid not in current:
+                        fired.append(
+                            (
+                                nearby_mod.object_removed,
+                                {
+                                    "ball_id": bid,
+                                    "type_id": tid,
+                                    "type_name": ctx.type_info(tid).type_name,
+                                },
+                            )
+                        )
+                return fired
+            except Exception:
+                self.next_read = now
+                return shipped_step(self, ctx, now)
+
+        nearby_mod.NearbyWatch.step = step
+    except Exception:
+        nearby_mod = None
+        shipped_step = None
+
     def undo():
-        LiveGameContext.type_info = shipped
+        LiveGameContext.type_info = shipped_ti
+        if nearby_mod is not None and shipped_step is not None:
+            nearby_mod.NearbyWatch.step = shipped_step
         cache.clear()
 
     return undo

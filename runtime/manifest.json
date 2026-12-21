@@ -6,7 +6,7 @@
   "kill_switch": false,
   "kill_switch_reason": null,
   "overlay_script_url": "apply_fixes.py",
-  "overlay_script_sha256": "723ebb4b84a3857bf090e2c7194d9a117562d90f193fddf87f55a4d618faa1d3",
+  "overlay_script_sha256": "e43ae40b6e915a697fd119895f8866ba6980f3b30092364be7ffaa064a4c51db",
   "fixes": [
     {
       "id": "fix1_container_inplace",
@@ -73,10 +73,10 @@
     },
     {
       "id": "fix8_nearby_type_cache",
-      "title": "Cache static TypeInfo in Ghost Protocol ballpark scans",
-      "target_symbol": "LiveGameContext.type_info",
-      "impact": "-84% CPU per 0.5 s NearbyWatch pass (30 -> 4.5 ms at 1,000 balls)",
-      "summary": "Memoize static per-type evetypes lookups inside LiveGameContext.type_info across NearbyWatch, list_nearby, and list_overview.",
+      "title": "Incremental NearbyWatch ball-ID diff and TypeInfo cache",
+      "target_symbol": "NearbyWatch.step + LiveGameContext.type_info",
+      "impact": "282x faster NearbyWatch at 3,000 balls (102.6 -> 0.36 ms native Windows)",
+      "summary": "Diff ballpark.balls IDs instead of IterBallIdsByDistance + GetBall + GetCrData + ball_item on existing balls/asteroids, plus cache static LiveGameContext.type_info.",
       "revertable": true,
       "disabled": false
     },

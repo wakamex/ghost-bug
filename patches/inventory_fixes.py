@@ -240,7 +240,7 @@ class MemoizedTypeInfo:
     `NearbyWatch.step` (every 0.5 s), `list_nearby`, `list_overview`, and `command_helpers`
     call `type_info(type_id)` (six `evetypes` lookups including localized names) for every
     ball in the ballpark before discarding asteroids. Static type metadata does not change
-    during a session, so caching `type_id -> TypeInfo` cuts `NearbyWatch.step` by ~84%.
+    during a session, so caching `type_id -> TypeInfo` cuts `type_info` cost by ~84%.
     """
 
     def __init__(self, lookup_type_info: Callable[[int], Any]) -> None:
@@ -257,6 +257,64 @@ class MemoizedTypeInfo:
 
     def clear(self) -> None:
         self._cache.clear()
+
+
+def diff_nearby_ball_ids(
+    live_ids: set[int],
+    prev_known: dict[int, int] | None,
+    ignored_ids: set[int],
+    *,
+    is_bracketable: Callable[[int], bool],
+    get_item: Callable[[int], Any],
+    get_type_info: Callable[[int], Any],
+    get_distance: Callable[[int], float],
+    is_ignored_type: Callable[[Any], bool],
+) -> tuple[dict[int, int], list[tuple[float, int, Any, Any]], list[tuple[int, int]]]:
+    """Incremental diff core for `client_api.client.events.nearby.NearbyWatch.step`.
+
+    Instead of calling `balls_by_distance(float('inf'))` (IterBallIdsByDistance + sqrt +
+    GetBall + GetCrData + ball_item + type_info) on all 2,000+ balls every 0.5 s, operates
+    directly on `ballpark.balls` keys and inspects only genuinely new ball IDs not yet in
+    `prev_known` or `ignored_ids`. Confirmed asteroid and non-interactable ball IDs are
+    cached in `ignored_ids` (pruned whenever they leave `live_ids`) because a ball's
+    typeID is immutable; balls whose slimItem or CR data has not arrived yet are NOT
+    added to `ignored_ids` so late arrivals are never missed.
+
+    Returns `(current_known, added_rows, removed_pairs)`.
+    """
+    ignored_ids &= live_ids
+    if prev_known is None:
+        current: dict[int, int] = {}
+        for bid in live_ids:
+            if not is_bracketable(bid):
+                continue
+            item = get_item(bid)
+            if item is None:
+                continue
+            info = get_type_info(item.type_id)
+            if is_ignored_type(info):
+                ignored_ids.add(bid)
+                continue
+            current[bid] = item.type_id
+        return current, [], []
+
+    current = {bid: tid for bid, tid in prev_known.items() if bid in live_ids}
+    added: list[tuple[float, int, Any, Any]] = []
+    for bid in live_ids - prev_known.keys() - ignored_ids:
+        if not is_bracketable(bid):
+            continue
+        item = get_item(bid)
+        if item is None:
+            continue
+        info = get_type_info(item.type_id)
+        if is_ignored_type(info):
+            ignored_ids.add(bid)
+            continue
+        current[bid] = item.type_id
+        added.append((float(get_distance(bid)), bid, item, info))
+    added.sort(key=lambda row: row[1])
+    removed = [(bid, tid) for bid, tid in sorted(prev_known.items()) if bid not in current]
+    return current, added, removed
 
 
 def guarded_spring_step(

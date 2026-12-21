@@ -150,6 +150,49 @@ class TestRuntimeOverlay(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         gc.unfreeze()
 
+    def test_fix8b_incremental_nearby_watch_parity_and_revert(self):
+        from patches.inventory_fixes import diff_nearby_ball_ids
+
+        # 1. Pure helper test including late slimItem arrival (must NOT be permanently ignored)
+        ignored = set()
+        items = {2: types.SimpleNamespace(type_id=99), 3: types.SimpleNamespace(type_id=10)}
+        infos = {
+            99: types.SimpleNamespace(group_id=1, category_id=25),  # asteroid
+            10: types.SimpleNamespace(group_id=2, category_id=6),  # ship
+        }
+        cur, add, rem = diff_nearby_ball_ids(
+            {2, 3, 4},
+            None,
+            ignored,
+            is_bracketable=lambda b: True,
+            get_item=items.get,
+            get_type_info=infos.get,
+            get_distance=lambda b: float(b * 10),
+            is_ignored_type=lambda i: i.category_id == 25,
+        )
+        self.assertEqual(cur, {3: 10})
+        self.assertEqual(ignored, {2})
+        self.assertEqual(add, [])
+        self.assertEqual(rem, [])
+
+        # Ball 4 now receives its slimItem; ball 3 leaves; ball 2 stays ignored
+        items[4] = types.SimpleNamespace(type_id=10)
+        lookups = []
+        cur2, add2, rem2 = diff_nearby_ball_ids(
+            {2, 4},
+            cur,
+            ignored,
+            is_bracketable=lambda b: True,
+            get_item=lambda b: (lookups.append(b), items.get(b))[1],
+            get_type_info=infos.get,
+            get_distance=lambda b: float(b * 10),
+            is_ignored_type=lambda i: i.category_id == 25,
+        )
+        self.assertEqual(lookups, [4])
+        self.assertEqual(cur2, {4: 10})
+        self.assertEqual([(d, b) for d, b, _, _ in add2], [(40.0, 4)])
+        self.assertEqual(rem2, [(3, 10)])
+
 
 if __name__ == "__main__":
     unittest.main()

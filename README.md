@@ -17,7 +17,7 @@ Each fix below was measured independently against unmodified EVE Frontier build 
 | 5. Parallel container open | Cold Inventory open on multi-container ship | Collapses 4N + 3 serial server calls into ~7 round trips | 12.53 -> 0.73 s at 30 containers (17.2x) |
 | 6. Keep material descriptions | Stack change with Digital Chemistry open | Stops re-evaluating every stack's traits across all 263 recipes | 545 -> 87 ms native / 380 -> 64 ms Wine (-84%) |
 | 7. Freeze startup objects (gc.freeze) | Long sessions (CPython 3.12 gen2 GC) | Removes startup/static objects from full-collection pauses | 93 -> ~0 ms baseline at startup (0.31 M objs) |
-| 8. Cache static TypeInfo (Ghost Protocol) | Every 0.5 s NearbyWatch / list_nearby scan | Stops repeating 6 evetypes lookups per ball before skipping asteroids | 89 -> 14 ms at 3,000 balls (-84%, Wine) |
+| 8. Incremental NearbyWatch + TypeInfo cache (Ghost Protocol) | Every 0.5 s NearbyWatch / list_nearby scan | Diffs ballpark.balls IDs instead of IterBallIdsByDistance + 6 evetypes lookups per asteroid | 102.6 -> 0.36 ms at 3,000 balls (282x, native Windows) |
 | 9. Guard NaN / backward-dt springs | Poisoned HUD SpringDampedValue (e.g. AttitudeAxis) | Stops permanent per-frame exception + Sentry serialization loop | Live Stillness: 17.0 -> 24.8 FPS (+46%), p99 161 -> 81 ms, >100 ms stalls 27 -> 1 |
 
 Not covered by these nine fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details.
@@ -65,15 +65,17 @@ Measured against the client's 263 recipes and catalogs (132 neoType input materi
 | 150 | 255.0 ms / 180.7 ms | 43.9 ms / 27.1 ms | 5.8x (-83%) |
 | 300 | 545.2 ms / 379.7 ms | 87.4 ms / 64.0 ms | 6.2x (-84%) |
 
-### Ghost Protocol ballpark scan (Fix 8 alone, Wine)
+### Ghost Protocol ballpark scan (Fix 8 alone, native Windows)
 
-Measured on the client's real NearbyWatch.step and LiveGameContext.ball_item / type_info against a stand-in ballpark (90% asteroids, 10 new objects appearing; identical emitted events):
+Measured natively on Windows against the client's real NearbyWatch.step and LiveGameContext.ball_item / type_info on a stand-in ballpark (90% asteroids; identical emitted events across 10 additions and 5 removals):
 
-| Balls in ballpark | Shipped (Wine) | With Fix 8 (Wine) | Reduction |
-| --- | --- | --- | --- |
-| 100 | 3.0 ms | 0.5 ms | 6.0x (-83%) |
-| 1,000 | 30.0 ms | 4.5 ms | 6.7x (-85%) |
-| 3,000 | 89.0 ms | 14.0 ms | 6.4x (-84%) |
+| Balls in ballpark | Shipped (native) | TypeInfo cache only (8a) | Incremental ball-ID diff + cache (8b) | Speedup vs shipped |
+| --- | --- | --- | --- | --- |
+| 100 | 3.25 ms | 0.51 ms | 0.020 ms | 164x (-99.4%) |
+| 1,000 | 32.78 ms | 5.26 ms | 0.121 ms | 272x (-99.6%) |
+| 3,000 | 102.58 ms | 16.20 ms | 0.364 ms | 282x (-99.6%) |
+
+Live py-spy on Stillness confirmed why the incremental diff matters: caching type_info alone cut type_info from 0.48% to 0.21% while total NearbyWatch remained ~5.5% to 6.4% because IterBallIdsByDistance, GetBall, GetCrData, and ball_item still ran on all 2,000+ balls every 0.5 s. Diffing ballpark.balls keys and caching confirmed asteroid/non-interactable ball IDs skips all of those calls on steady ticks and computes distances only for newly added objects.
 
 ### Long-session CPython 3.12 gen2 GC pause (Fix 7)
 
