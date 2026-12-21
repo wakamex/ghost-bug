@@ -78,13 +78,16 @@ def _apply_fix2_invcache_pure_moves():
     pure_move = frozenset((const.ixLocationID, const.ixFlag))
 
     def OnItemChange(self, item, change, location):
-        if change and set(change).issubset(pure_move) and variantdetails.is_neotype(item.typeID):
-            real_mark_stale = variantdetails.mark_stale
-            variantdetails.mark_stale = lambda _item_id: None
-            try:
-                return shipped(self, item, change, location)
-            finally:
-                variantdetails.mark_stale = real_mark_stale
+        try:
+            if change and set(change).issubset(pure_move) and variantdetails.is_neotype(item.typeID):
+                real_mark_stale = variantdetails.mark_stale
+                variantdetails.mark_stale = lambda _item_id: None
+                try:
+                    return shipped(self, item, change, location)
+                finally:
+                    variantdetails.mark_stale = real_mark_stale
+        except Exception:
+            pass
         return shipped(self, item, change, location)
 
     module.invCache.OnItemChange = OnItemChange
@@ -102,19 +105,22 @@ def _apply_fix3_memoized_densities():
     known: dict[Any, Any] = {}
 
     def _variant_densities(variant_ids):
-        ordered = list(variant_ids)
-        unseen = []
-        seen_unseen = set()
-        for vid in ordered:
-            if vid not in known and vid not in seen_unseen:
-                seen_unseen.add(vid)
-                unseen.append(vid)
-        if unseen:
-            fetched = shipped(unseen)
-            for vid in unseen:
-                if vid in fetched:
-                    known[vid] = fetched[vid]
-        return {vid: known[vid] for vid in ordered if vid in known}
+        try:
+            ordered = list(variant_ids)
+            unseen = []
+            seen_unseen = set()
+            for vid in ordered:
+                if vid not in known and vid not in seen_unseen:
+                    seen_unseen.add(vid)
+                    unseen.append(vid)
+            if unseen:
+                fetched = shipped(unseen)
+                for vid in unseen:
+                    if vid in fetched:
+                        known[vid] = fetched[vid]
+            return {vid: known[vid] for vid in ordered if vid in known}
+        except Exception:
+            return shipped(variant_ids)
 
     module._variant_densities = _variant_densities
 
@@ -156,12 +162,15 @@ def _apply_fix4_shared_cargo_view():
         return val
 
     def creation_cargo_view(creation):
-        if creation is None:
+        try:
+            if creation is None:
+                return shipped(creation)
+            key = (creation.item_id, tuple(sorted(creation.modules)))
+            if key not in views:
+                views[key] = shipped(creation)
+            return _clone_view(views[key])
+        except Exception:
             return shipped(creation)
-        key = (creation.item_id, tuple(sorted(creation.modules)))
-        if key not in views:
-            views[key] = shipped(creation)
-        return _clone_view(views[key])
 
     patched_mods = []
     for mod in list(sys.modules.values()):
@@ -261,17 +270,23 @@ def _apply_fix6_dchem_keep_descriptions():
     shipped_var = C.OnVariantDetailsChanged
 
     def OnItemChanged(self, item, change, location):
-        self._reachable_items = None
-        self._candidates.pop(getattr(item, "itemID", None), None)
-        self._items_changed()
+        try:
+            self._reachable_items = None
+            self._candidates.pop(getattr(item, "itemID", None), None)
+            self._items_changed()
+        except Exception:
+            shipped_item(self, item, change, location)
 
     def OnVariantDetailsChanged(self, item_ids=None):
-        if item_ids is None:
-            self._candidates = {}
-        else:
-            for item_id in item_ids:
-                self._candidates.pop(item_id, None)
-        self._items_changed()
+        try:
+            if item_ids is None:
+                self._candidates = {}
+            else:
+                for item_id in item_ids:
+                    self._candidates.pop(item_id, None)
+            self._items_changed()
+        except Exception:
+            shipped_var(self, item_ids)
 
     C.OnItemChanged = OnItemChanged
     C.OnVariantDetailsChanged = OnVariantDetailsChanged
@@ -284,7 +299,8 @@ def _apply_fix6_dchem_keep_descriptions():
 
 
 def _apply_fix7_gc_freeze():
-    gc.collect()
+    # Freeze current generations immediately without triggering a full gen2 gc.collect(),
+    # which would fault paged-out memory back in on long-running sessions.
     gc.freeze()
 
     def undo():
@@ -300,10 +316,13 @@ def _apply_fix8_nearby_type_cache():
     cache: dict[Any, Any] = {}
 
     def type_info(self, type_id):
-        info = cache.get(type_id)
-        if info is None:
-            info = cache[type_id] = shipped(self, type_id)
-        return info
+        try:
+            info = cache.get(type_id)
+            if info is None:
+                info = cache[type_id] = shipped(self, type_id)
+            return info
+        except Exception:
+            return shipped(self, type_id)
 
     LiveGameContext.type_info = type_info
 
@@ -326,30 +345,36 @@ def _apply_fix9_spring_finite_guard():
         return math.isfinite(val)
 
     def update(self):
-        if not _is_finite(self._value) or not _is_finite(self._speed):
-            fallback = self._goal if _is_finite(self._goal) else self._get_zero()
-            self._value = fallback
-            self._speed = self._get_zero()
-            self._last_update = None
-            if self._on_value_changed:
-                self._on_value_changed(self._value)
-            return
-        if self._last_update is not None:
-            dt = self._get_time() - self._last_update
-            if dt.total_seconds() <= 0:
-                self._last_update = self._get_time()
+        try:
+            if not _is_finite(self._value) or not _is_finite(self._speed):
+                fallback = self._goal if _is_finite(self._goal) else self._get_zero()
+                self._value = fallback
+                self._speed = self._get_zero()
+                self._last_update = None
+                if self._on_value_changed:
+                    self._on_value_changed(self._value)
                 return
-        shipped_update(self)
-        if not (_is_finite(self._value) and _is_finite(self._speed)):
-            fallback = self._goal if _is_finite(self._goal) else self._get_zero()
-            self._value = fallback
-            self._speed = self._get_zero()
-            self._last_update = None
-            if self._on_value_changed:
-                self._on_value_changed(self._value)
+            if self._last_update is not None:
+                dt = self._get_time() - self._last_update
+                if dt.total_seconds() <= 0:
+                    self._last_update = self._get_time()
+                    return
+            shipped_update(self)
+            if not (_is_finite(self._value) and _is_finite(self._speed)):
+                fallback = self._goal if _is_finite(self._goal) else self._get_zero()
+                self._value = fallback
+                self._speed = self._get_zero()
+                self._last_update = None
+                if self._on_value_changed:
+                    self._on_value_changed(self._value)
+        except Exception:
+            shipped_update(self)
 
     def set_goal(self, value):
-        if _is_finite(value):
+        try:
+            if _is_finite(value):
+                shipped_goal.fset(self, value)
+        except Exception:
             shipped_goal.fset(self, value)
 
     SpringDampedState.update = update
