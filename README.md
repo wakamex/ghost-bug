@@ -18,7 +18,7 @@ Each fix below was measured independently against unmodified EVE Frontier build 
 | 6. Keep material descriptions | Stack change with Digital Chemistry open | Stops re-evaluating every stack's traits across all 263 recipes | 545 -> 87 ms native / 380 -> 64 ms Wine (-84%) |
 | 7. Freeze startup objects (gc.freeze) | Long sessions (CPython 3.12 gen2 GC) | Removes startup/static objects from full-collection pauses | 93 -> ~0 ms baseline at startup (0.31 M objs) |
 | 8. Cache static TypeInfo (Ghost Protocol) | Every 0.5 s NearbyWatch / list_nearby scan | Stops repeating 6 evetypes lookups per ball before skipping asteroids | 89 -> 14 ms at 3,000 balls (-84%, Wine) |
-| 9. Guard NaN / backward-dt springs | Poisoned HUD SpringDampedValue (e.g. AttitudeAxis) | Stops permanent per-frame exception + Sentry serialization loop | 17.5% main-thread CPU (600/600 -> settled) |
+| 9. Guard NaN / backward-dt springs | Poisoned HUD SpringDampedValue (e.g. AttitudeAxis) | Stops permanent per-frame exception + Sentry serialization loop | Live Stillness: 17.0 -> 24.8 FPS (+46%), p99 161 -> 81 ms, >100 ms stalls 27 -> 1 |
 
 Not covered by these nine fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details.
 
@@ -78,6 +78,22 @@ Measured on the client's real NearbyWatch.step and LiveGameContext.ball_item / t
 ### Long-session CPython 3.12 gen2 GC pause (Fix 7)
 
 The client keeps CPython's default GC thresholds (700, 10, 10) and never calls gc.freeze(). Even the offline client right after starting services and UI (before entering space) already holds 0.31 M tracked objects with a 93 ms full gen2 collection (synthetic calibration in the client's Python 3.12.16: 1 M = 88 ms, 3 M = 279 ms, 6 M = 371 ms; ~0 ms after gc.freeze()). Calling gc.freeze() after login and load-heavy transitions removes long-lived startup and static objects from gen2 traversal.
+
+### Live Stillness client A/B verification (Fixes 1, 4, 6, 8, and 9 applied live in memory)
+
+Measured on a live 37+ hour Stillness session (windows closed, ship stationary in shade; 60 s non-blocking py-spy at 100 Hz and 30 s DXGI Present capture before vs after applying the revertable runtime overlay in memory, then cleanly reverted):
+
+| Metric | Before overlay | After overlay | Change |
+| --- | --- | --- | --- |
+| Live FPS (30 s DXGI Present) | 17.0 FPS | 24.8 FPS | +45.9% |
+| Frame time mean / p50 | 58.97 / 48.85 ms | 40.30 / 35.58 ms | -31.7% / -27.2% |
+| Frame time p95 / p99 | 100.21 / 161.00 ms | 64.81 / 81.33 ms | -35.3% / -49.5% |
+| Max frame stall | 298.10 ms | 156.24 ms | -47.6% |
+| Frames > 50 ms / > 100 ms | 238/520 (45.8%) / 27 (5.2%) | 130/760 (17.1%) / 1 (0.13%) | -62.7% / -97.5% rate |
+| SpringDamped CPU (py-spy) | 19.13% (559/2,922) | 1.05% (25/2,376) | -94.5% |
+| AttitudeAxis NaN / Sentry (py-spy) | 14.44% (422/2,922) | 0.25% (6/2,376) | -98.3% |
+
+Fix 9 healed the already-poisoned AttitudeAxis NaN spring on the very next frame and removed Sentry breadcrumb serialization (_serialize_node, format_timestamp) from the top functions, lifting live FPS by +46% and cutting >100 ms stalls from 27 to 1. On Fix 8, live type_info samples fell from 0.48% to 0.21%, while total NearbyWatch remained ~5.5% to 6.4% because Park.IterBallIdsByDistance, Park.GetBall, and ball_item dominate the remaining ballpark walk.
 
 ## Applying the fixes upstream
 
