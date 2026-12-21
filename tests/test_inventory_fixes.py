@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from patches.inventory_fixes import (
     MemoizedVariantDensities,
+    SharedCargoViewCache,
     handle_variant_details_changed,
     should_mark_variant_stale,
 )
@@ -187,6 +188,59 @@ class InventoryFixesTest(unittest.TestCase):
             )
         self.assertEqual(calls, 10)
         self.assertEqual(requested_total, 39)
+
+    def test_shared_cargo_view_cache_reuses_scans_and_invalidates_cleanly(self) -> None:
+        scans = 0
+        version = 1
+
+        def fake_scan(creation: SimpleNamespace | None) -> tuple[list[dict[str, int]], list[int]]:
+            nonlocal scans
+            scans += 1
+            if creation is None:
+                return [], []
+            containers = [{"id": cid, "used": version * 10} for cid in creation.modules]
+            items = [cid * 100 + version for cid in creation.modules]
+            return containers, items
+
+        cache = SharedCargoViewCache(fake_scan)
+        ship = SimpleNamespace(item_id=7001, modules={101: "a", 102: "b", 103: "c"})
+
+        # Four listeners after one item change: picker, gauge, fuel (x2), HUD -> 1 scan total.
+        c1, i1 = cache(ship)
+        c2, i2 = cache(ship)
+        c3, i3 = cache(ship)
+        c4, i4 = cache(ship)
+        self.assertEqual(scans, 1)
+        self.assertEqual((c1, i1), (c2, i2))
+        self.assertEqual((c1, i1), (c3, i3))
+        self.assertEqual((c1, i1), (c4, i4))
+
+        # Mutating a returned list does not corrupt the cache.
+        c1.append({"id": 999, "used": 0})
+        i1.append(99999)
+        c5, i5 = cache(ship)
+        self.assertEqual(scans, 1)
+        self.assertEqual(len(c5), 3)
+        self.assertEqual(len(i5), 3)
+
+        # Invalidation on OnItemChange / OnCapacityChange / OnSessionChanged triggers a fresh scan.
+        version = 2
+        cache.invalidate()
+        c6, i6 = cache(ship)
+        self.assertEqual(scans, 2)
+        self.assertEqual(c6[0]["used"], 20)
+        self.assertEqual(i6[0], 10102)
+
+        # Changing the ship's module set misses the old key automatically.
+        ship_upgraded = SimpleNamespace(item_id=7001, modules={101: "a", 102: "b", 103: "c", 104: "d"})
+        c7, i7 = cache(ship_upgraded)
+        self.assertEqual(scans, 3)
+        self.assertEqual(len(c7), 4)
+        self.assertEqual(len(i7), 4)
+
+        # None creation passes through without caching.
+        self.assertEqual(cache(None), ([], []))
+        self.assertEqual(scans, 4)
 
 
 if __name__ == "__main__":

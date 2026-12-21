@@ -1,4 +1,4 @@
-"""Independent reference implementations of three client-side inventory performance fixes
+"""Independent reference implementations of client-side inventory performance fixes
 for EVE Frontier Cycle 8 (Stillness build 3869583).
 
 These functions are written for upstream integration into the game client's Python codebase
@@ -114,3 +114,38 @@ class MemoizedVariantDensities:
 
     def clear(self) -> None:
         self._known.clear()
+
+
+class SharedCargoViewCache:
+    """Drop-in cache wrapper for `frontier.creation.client.containers.cargo.creation_cargo_view`.
+
+    Multiple UI listeners (location picker, capacity gauge, fuel display, take-cargo HUD, and
+    other consumers) each invoke `creation_cargo_view(creation)` after a single item change,
+    re-listing every container module and re-summing every stack's volume.
+
+    This cache retains `(containers, items)` per `(creation.item_id, sorted module keys)` and
+    clears on `OnItemChange`, `OnItemsChanged`, `OnCapacityChange`, or `OnSessionChanged`.
+    Returns shallow copies of the cached lists so callers cannot mutate cached entries.
+    """
+
+    def __init__(
+        self,
+        scan_view: Callable[[Any], tuple[list[Any], list[Any]]],
+    ) -> None:
+        self._scan_view = scan_view
+        self._views: dict[tuple[Any, tuple[Any, ...]], tuple[tuple[Any, ...], tuple[Any, ...]]] = {}
+
+    def __call__(self, creation: Any) -> tuple[list[Any], list[Any]]:
+        if creation is None:
+            return self._scan_view(creation)
+        modules = getattr(creation, "modules", None) or ()
+        key = (creation.item_id, tuple(sorted(modules)))
+        cached = self._views.get(key)
+        if cached is None:
+            containers, items = self._scan_view(creation)
+            cached = (tuple(containers), tuple(items))
+            self._views[key] = cached
+        return list(cached[0]), list(cached[1])
+
+    def invalidate(self) -> None:
+        self._views.clear()

@@ -1,32 +1,31 @@
 # ghost-bug
 
-Minimal client-side Python fix proposals and offline benchmark reports for three inventory performance bugs observed in EVE Frontier Cycle 8 (Stillness build 3869583).
+Client-side Python fix proposals and benchmarks for Cycle 8 inventory lag in EVE Frontier (Stillness build 3869583).
 
-This repository does not ship a client patcher, binary, or memory editor, and redistributes no game files or game source code. It provides independent replacement logic, integration notes, synthetic unit tests, and offline verification results so EVE Frontier engineers can apply and validate the fixes directly in their own codebase.
+This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase.
 
-## Motivation and summary results
+## FPS and freeze impact at a glance
 
-Players in Cycle 8 report two distinct performance symptoms: User Interface (UI) lag that disappears when inventory and other windows are closed, and 20 to 60 s server-side stalls on looting and cargo moves. Investigating build 3869583 identified three small client-side Python defects (under 70 lines combined to fix) that cause periodic O(N) UI-thread rebuild hitches on every neoType stack change and unnecessary follow-up Remote Procedure Calls (RPCs) to invbroker.
+Measured on Windows (NVIDIA GeForce RTX 3080, 3840 x 2160, 60 Hz vsync = 16.7 ms frame budget) using the client's own DirectX 11 renderer offline (Fix 1) and the unmodified client Python inventory stack (Fixes 2 to 4).
 
-Scope boundary: these three fixes eliminate periodic per-tick UI-thread rebuild stalls (54 to 156 ms per stack change in details view before GPU draw) and redundant client-to-invbroker RPCs. They do not explain or fix any continuous per-frame Graphics Processing Unit (GPU) rendering cost of open CarbonUI windows between ticks, and they do not fix the separate 20 to 60 s server-side MultiAdd / invbroker contention observed on live Stillness. Live client Frames Per Second (FPS) before/after testing during active mining or heavy crafting has not been run yet.
+| Case | Shipped | Fixed | Impact |
+| --- | --- | --- | --- |
+| Inventory open, idle (DX11 4K, 60 Hz) | 60.0 FPS (16.7 ms) | 60.0 FPS (16.7 ms) | 0 FPS loss at idle |
+| 1 stack tick, 50 stacks (Fix 1, DX11 4K) | 106 ms (~5 dropped frames) | 16.4 ms p50 (0 dropped) | Smooth 60 FPS |
+| 1 stack tick, 300 stacks (Fix 1, DX11 4K) | 189 ms (~10 dropped frames) | 16.9 ms (0 dropped, 18.7 max) | 60 FPS vs ~40 to 50 FPS churn |
+| Pure moves, neoType stacks (Fix 2) | 30 refetches / 30 changes | 10 refetches | -100% pure-move RPCs |
+| Variant density reload, 12 types (Fix 3) | 10 RPCs / 120 lookups | 1 RPC / 12 lookups | -90% RPCs |
+| 30-container ship, per change (Fix 4, Wine) | ~35 ms (5 scans) | ~8 ms (1 scan) | -77% scan work |
+| Cold open, 30-container ship (Fix 5) | 93 serial RPCs (12.5 s @ 100 ms RTT) | ~3 parallel RTTs (~0.3 s, pending) | Fixes open hang |
 
-All three fixes were evaluated offline against the unmodified build 3869583 client Python modules and the client's headless stub renderer on native Windows, with each fix applied only as an in-memory runtime overlay during testing so no client files were altered.
+What these fixes do and do not cover:
 
-| Fix | Target module and symbol | Workload tested | As shipped | With fix | Reduction |
-| --- | --- | --- | --- | --- | --- |
-| 1. In-place inventory row update | eve/client/script/ui/shared/container.py (_InvContBase.OnVariantDetailsChanged) | 20 stacks, details view, 20 single-stack ticks (native Windows headless UI) | 54.16 ms mean / tick | 1.92 ms mean / tick | 28x faster (-96.4%) |
-| 1. In-place inventory row update | same | 50 stacks, details view, 20 single-stack ticks (native Windows headless UI) | 89.34 ms mean / tick | 1.20 ms mean / tick | 74x faster (-98.7%) |
-| 1. In-place inventory row update | same | 150 stacks, details view, 20 single-stack ticks (native Windows headless UI) | 114.40 ms mean / tick | 0.92 ms mean / tick | 124x faster (-99.2%) |
-| 1. In-place inventory row update | same | 300 stacks, details view, 20 single-stack ticks (native Windows headless UI) | 156.44 ms mean / tick | 0.59 ms mean / tick | 266x faster (-99.6%) |
-| 2. Skip stale-mark on pure moves | eve/client/script/environment/invCache.py (invCache.OnItemChange) | 20 pure location/flag moves + 10 quantity changes | 30 mark_stale / 30 GetVariantDetails RPCs | 10 mark_stale / 10 GetVariantDetails RPCs | -100% on pure moves (-66.7% mixed) |
-| 3. Memoize variant densities | frontier/inventory/client/network_inventory.py (_variant_densities) | 10 reloads of same 12 variants | 10 GetLoadedVariantDetails RPCs / 120 variants | 1 RPC / 12 variants | -90.0% RPCs and lookups |
-| 3. Memoize variant densities | same | 10 reloads of 12 variants, sliding by 3 each reload | 10 RPCs / 120 variants | 10 RPCs / 39 variants | -67.5% variant lookups |
+- Covered: per-tick UI freezes while Inventory is open (Fix 1), unnecessary variant RPCs (Fixes 2 and 3), duplicate multi-container rescans per item change (Fix 4), and sequential multi-container open hangs (diagnosed above).
+- Not covered: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and separate long-session baseline client CPU saturation (main-thread Python/GC and TBB worker-thread spin even with all windows closed).
 
-The native Windows headless UI timing for Fix 1 measures Python execution, CarbonUI scroll/layout work, and native Tr2FontMeasurer calls on the client's windowless stub renderer, excluding GPU draw cost. Even before GPU rendering, a single stack tick stalls the UI thread for 54 to 156 ms (3 to 9 dropped frames at 60 FPS per tick per open details-view container), with 72% of that time spent in Tr2FontMeasurer re-measuring rebuilt rows.
+## Applying the fixes upstream
 
-## Applying the three fixes upstream
-
-The standalone reference implementations live in patches/inventory_fixes.py. Each change is small and local to one function.
+The standalone reference implementations live in patches/inventory_fixes.py. Each change is small and local.
 
 ### Fix 1: Update changed rows in place in _InvContBase.OnVariantDetailsChanged
 
@@ -60,11 +59,19 @@ Current behavior: every network-inventory load or chain balance notice calls _va
 
 Change: keep a bounded or module-level dict mapping variant_id -> density (or share the cache with variantdetails), request only unseen variant_ids from invbroker, store fetched densities, and return the merged mapping for the requested variant_ids.
 
+### Fix 4: Cache creation_cargo_view across listeners between inventory changes
+
+Where: frontier/creation/client/containers/cargo.py, function creation_cargo_view (and callers that import it directly, such as frontier/inventory/client/creation_cargo_picker.py).
+
+Current behavior: after a single item change on a multi-container ship, the location picker, capacity gauge, fuel display (twice), and take-cargo HUD each call creation_cargo_view(creation) independently, re-listing every container and re-summing every stack's volume (5 full scans, ~35 ms at 30 containers under Wine).
+
+Change: cache `(containers, items)` per `(creation.item_id, sorted module keys)`, return shallow copies or frozen tuples so callers cannot mutate shared state, and clear the cache on invCache OnItemChange, OnItemsChanged, OnCapacityChange, and OnSessionChanged.
+
 ## Repository contents
 
-- patches/inventory_fixes.py: standalone reference functions for all three fixes, including an optional refresh_label hook for Fix 1's off-screen cached label polish.
-- tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all three fixes, fallback paths, off-screen label refresh, pure-move gating, and density memoization.
-- TESTING.md: full testing methodology, Tier 1 call-count tables, Tier 2 native Windows and Linux cross-check timings, profiler breakdown, live Stillness context, and known caveats.
+- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 4, including an optional refresh_offscreen_label hook for Fix 1 and mutation-safe list copies for Fix 4.
+- tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all four fixes, fallback paths, cache invalidation, and mutation isolation.
+- TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle, live Stillness DXGI/xperf context, and known caveats.
 
 ## Running local tests
 
