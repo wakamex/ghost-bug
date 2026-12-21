@@ -6,7 +6,7 @@
   "kill_switch": false,
   "kill_switch_reason": null,
   "overlay_script_url": "apply_fixes.py",
-  "overlay_script_sha256": "e43ae40b6e915a697fd119895f8866ba6980f3b30092364be7ffaa064a4c51db",
+  "overlay_script_sha256": "a7c8d510188b1313897a80fddb637c16d442f1d7b322e8b6b9cdc795d61eab43",
   "fixes": [
     {
       "id": "fix1_container_inplace",
@@ -86,6 +86,15 @@
       "target_symbol": "graviton.spring_damped_value.SpringDampedState",
       "impact": "Eliminates permanent 17.5% main-thread CPU burn from NaN attitude-needle Sentry spam",
       "summary": "Ignore non-finite goals, skip dt <= 0 steps, and snap any non-finite spring (including an already-poisoned NaN spring) back to its finite goal on the next frame.",
+      "revertable": true,
+      "disabled": false
+    },
+    {
+      "id": "fix10_vec3project_viewport_cache",
+      "title": "Eliminate geo2.Vec3Project viewport refcount leak",
+      "target_symbol": "geo2.Vec3Project (_geo2.pyd)",
+      "impact": "4.00 -> 0.00 leaked 32-byte blocks/call (stops 10+ GiB / 300 M-object memory leak)",
+      "summary": "Cache distinct 6-element viewport tuples passed to native geo2.Vec3Project (capped at 64) so its missing Py_DECREF on PySequence_GetItem stops stranding width/height/minZ/maxZ objects every call.",
       "revertable": true,
       "disabled": false
     }

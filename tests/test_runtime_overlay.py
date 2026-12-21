@@ -193,6 +193,30 @@ class TestRuntimeOverlay(unittest.TestCase):
         self.assertEqual([(d, b) for d, b, _, _ in add2], [(40.0, 4)])
         self.assertEqual(rem2, [(3, 10)])
 
+    def test_fix10_vec3project_viewport_cache_stops_orphan_leak_and_reverts(self):
+        seen_viewports = []
+
+        def fake_vec3project(point, viewport, *rest):
+            seen_viewports.append(viewport)
+            return (point[0] + viewport[2], point[1] + viewport[3], 0.5)
+
+        geo2_mod = _install_fake_module("geo2", {"Vec3Project": fake_vec3project})
+
+        res = apply_selected(["fix10_vec3project_viewport_cache"])
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["applied"], ["fix10_vec3project_viewport_cache"])
+
+        # Two fresh viewport tuples with identical values must pass the exact same cached object
+        r1 = geo2_mod.Vec3Project((1.0, 2.0, 3.0), (0, 0, 1024, 700, 0.0, 1.0))
+        r2 = geo2_mod.Vec3Project((4.0, 5.0, 6.0), [0, 0, 1024, 700, 0.0, 1.0])
+        self.assertEqual(r1, (1025.0, 702.0, 0.5))
+        self.assertEqual(r2, (1028.0, 705.0, 0.5))
+        self.assertIs(seen_viewports[0], seen_viewports[1])
+
+        # Revert restores original function
+        sys._ghost_patcher["undos"].pop("fix10_vec3project_viewport_cache")()
+        self.assertIs(geo2_mod.Vec3Project, fake_vec3project)
+
 
 if __name__ == "__main__":
     unittest.main()

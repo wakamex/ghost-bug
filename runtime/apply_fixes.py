@@ -508,6 +508,37 @@ def _apply_fix9_spring_finite_guard():
     return undo
 
 
+def _apply_fix10_vec3project_viewport_cache():
+    import geo2
+
+    shipped = geo2.Vec3Project
+    cache: dict[tuple[Any, ...], tuple[Any, ...]] = {}
+    limit = 64
+
+    def Vec3Project(point, viewport, *rest):
+        try:
+            key = tuple(viewport)
+        except Exception:
+            return shipped(point, viewport, *rest)
+        try:
+            held = cache.get(key)
+            if held is None:
+                if len(cache) >= limit:
+                    cache.clear()
+                held = cache[key] = key
+            return shipped(point, held, *rest)
+        except Exception:
+            return shipped(point, viewport, *rest)
+
+    geo2.Vec3Project = Vec3Project
+
+    def undo():
+        geo2.Vec3Project = shipped
+        cache.clear()
+
+    return undo
+
+
 FIX_APPLIERS = {
     "fix1_container_inplace": _apply_fix1_container_inplace,
     "fix2_invcache_pure_moves": _apply_fix2_invcache_pure_moves,
@@ -518,6 +549,7 @@ FIX_APPLIERS = {
     "fix7_gc_freeze": _apply_fix7_gc_freeze,
     "fix8_nearby_type_cache": _apply_fix8_nearby_type_cache,
     "fix9_spring_finite_guard": _apply_fix9_spring_finite_guard,
+    "fix10_vec3project_viewport_cache": _apply_fix10_vec3project_viewport_cache,
 }
 
 

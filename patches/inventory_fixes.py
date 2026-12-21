@@ -353,3 +353,38 @@ def guarded_spring_step(
     if not math.isfinite(next_value) or not math.isfinite(next_speed):
         return goal, 0.0, True
     return next_value, next_speed, False
+
+
+class CachedViewportProject:
+    """Drop-in Python workaround for the native refcount leak in `_geo2.pyd` (`geo2.Vec3Project`).
+
+    Upstream C++ fix: `Py_DECREF` each of the six `PySequence_GetItem` results (or use
+    borrowed items via `PySequence_Fast_ITEMS`) in `Vec3Project` (and the same pattern in
+    `Vec3ProjectArray` and `Multiply`).
+
+    Runtime Python workaround: callers construct a fresh 6-tuple `(x, y, w, h, minZ, maxZ)`
+    per projected point, so each call permanently leaks 4 freshly allocated 32-byte objects
+    (`width`, `height`, `minZ`, `maxZ`; `x=0` and `y=0` are CPython immortal small ints).
+    Passing one cached tuple per distinct viewport (capped at `limit`) keeps memory flat
+    at 0.00 leaked blocks per call with identical projection output.
+    """
+
+    def __init__(self, project_fn: Callable[..., Any], *, limit: int = 64) -> None:
+        self._project = project_fn
+        self._limit = limit
+        self._cache: dict[tuple[Any, ...], tuple[Any, ...]] = {}
+
+    def __call__(self, point: Any, viewport: Any, *rest: Any) -> Any:
+        try:
+            key = tuple(viewport)
+        except TypeError:
+            return self._project(point, viewport, *rest)
+        held = self._cache.get(key)
+        if held is None:
+            if len(self._cache) >= self._limit:
+                self._cache.clear()
+            held = self._cache[key] = key
+        return self._project(point, held, *rest)
+
+    def clear(self) -> None:
+        self._cache.clear()

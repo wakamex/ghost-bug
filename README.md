@@ -4,9 +4,9 @@ Client-side Python fix proposals and benchmarks for Cycle 8 inventory lag in EVE
 
 This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase.
 
-## Impact across all nine fixes
+## Impact across all ten fixes
 
-Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using offline runtime overlays without modifying installed files). Fixes 1 to 7 and Fix 9 affect all players; Fix 8 affects clients with Ghost Protocol (external programs) enabled.
+Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using offline runtime overlays without modifying installed files, plus a live Stillness A/B confirmation for Fixes 1, 4, 6, 8a, and 9). Fixes 1 to 7, 9, and 10 affect all players; Fix 8 affects clients with Ghost Protocol (external programs) enabled.
 
 | Fix | Trigger | What changes for the player | Measured gain |
 | --- | --- | --- | --- |
@@ -19,8 +19,9 @@ Each fix below was measured independently against unmodified EVE Frontier build 
 | 7. Freeze startup objects (gc.freeze) | Long sessions (CPython 3.12 gen2 GC) | Removes startup/static objects from full-collection pauses | 93 -> ~0 ms baseline at startup (0.31 M objs) |
 | 8. Incremental NearbyWatch + TypeInfo cache (Ghost Protocol) | Every 0.5 s NearbyWatch / list_nearby scan | Diffs ballpark.balls IDs instead of IterBallIdsByDistance + 6 evetypes lookups per asteroid | 102.6 -> 0.36 ms at 3,000 balls (282x, native Windows) |
 | 9. Guard NaN / backward-dt springs | Poisoned HUD SpringDampedValue (e.g. AttitudeAxis) | Stops permanent per-frame exception + Sentry serialization loop | Live Stillness: 17.0 -> 24.8 FPS (+46%), p99 161 -> 81 ms, >100 ms stalls 27 -> 1 |
+| 10. Release viewport refs in geo2.Vec3Project | Projected 3D HUD/callout/camera points (every frame) | Eliminates 10+ GiB / 300 M-object native refcount memory leak | 4.00 -> 0.00 leaked 32-byte blocks per call (-100%) |
 
-Not covered by these nine fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details.
+Not covered by these ten fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details.
 
 ## Measured details
 
@@ -165,25 +166,35 @@ Current behavior: CPython 3.12 keeps default GC thresholds (700, 10, 10) and nev
 
 Change: call gc.collect() followed by gc.freeze() after initial startup/login so static modules, localization tables, and long-lived service objects are excluded from future gen2 walks.
 
-### Fix 8: Cache static TypeInfo per type_id in LiveGameContext.type_info (Ghost Protocol)
+### Fix 8: Incremental NearbyWatch ball-ID diff and static TypeInfo cache (Ghost Protocol)
 
-Where: client_api/client/game_context.py, method LiveGameContext.type_info (also benefits NearbyWatch.step, list_nearby, list_overview, and command_helpers).
+Where: client_api/client/game_context.py (LiveGameContext.type_info) and client_api/client/events/nearby.py (NearbyWatch.step).
 
-Current behavior: NearbyWatch.step runs every 0.5 s over every ball in the ballpark and calls ball_item plus type_info (six evetypes lookups including localized names) on every ball before discarding asteroids. At 2,000 to 3,000 balls this causes 67 to 89 ms main-thread hitches every 0.5 s (and 120 to 154 ms hitches on list_nearby + list_overview batches).
+Current behavior: NearbyWatch.step runs every 0.5 s over every ball in the ballpark via balls_by_distance(float('inf')), executing Park.IterBallIdsByDistance, Park.GetBall, GetCrData, ball_item, and type_info (six evetypes lookups including localized names) on all 2,000 to 3,000 balls before discarding asteroids and already-known objects (102.6 ms at 3,000 balls natively).
 
-Change: cache static TypeInfo per type_id for the session (cuts NearbyWatch.step by ~84%: 89 -> 14 ms at 3,000 balls). A small further win is skipping asteroid category balls before calling ball_item.
+Change: cache static TypeInfo per type_id for the session, and diff ballpark.balls keys directly in NearbyWatch.step while caching confirmed asteroid/non-interactable ball IDs (pruned on leave; never caching None GetInvItem/GetCrData so late arrivals stay intact), computing DistanceBetween only for newly added objects (102.6 -> 0.36 ms at 3,000 balls, 282x faster, identical events).
 
 ### Fix 9: Guard non-finite values and backward dt in graviton.spring_damped_value.SpringDampedState
 
 Where: graviton/spring_damped_value.py, class SpringDampedState (update and goal setter).
 
-Current behavior: SpringDampedState.update checks only is_almost_zero(dt.total_seconds()) (not dt <= 0), while spring_step_float divides by (1 + omega * dt)**2, allowing huge excursions if simulation time steps backward near -1/omega. Worse, if a non-finite goal or step ever sets _value = NaN, both is_close(NaN, goal) and is_close(NaN, value_before) return False forever. On a live client, AttitudeAxis._on_value_smoothed_changed raised on every single frame forever, causing signals to call logging.exception and Sentry's logging integration to serialize ~100 breadcrumbs per frame (17.5% of total main-thread CPU; serialize/_serialize_node alone was 13.8%) even though monolithsentry throttled the upload.
+Current behavior: SpringDampedState.update checks only is_almost_zero(dt.total_seconds()) (not dt <= 0), while spring_step_float divides by (1 + omega * dt)**2, allowing huge excursions if simulation time steps backward near -1/omega. Worse, if a non-finite goal or step ever sets _value = NaN, both is_close(NaN, goal) and is_close(NaN, value_before) return False forever. On a live 37+ hour Stillness client, AttitudeAxis._on_value_smoothed_changed raised on every single frame forever, causing signals to call logging.exception and Sentry's logging integration to serialize ~100 breadcrumbs per frame (14.4% to 17.5% of total main-thread CPU) even though monolithsentry throttled the upload.
 
 Change: refuse non-finite goals, restart/skip updates when dt <= 0, and if a step produces a non-finite value or speed, snap _value = _goal, _speed = zero, and stop the spring. Logging repeating signal exceptions once instead of every frame is also worth adding in signals.
 
+### Fix 10: Release PySequence_GetItem references in _geo2.pyd (geo2.Vec3Project)
+
+Where: native extension _geo2.pyd, geo2.Vec3Project (0x180008c90; same missing-decref pattern appears in Vec3ProjectArray and Multiply).
+
+Current behavior: Vec3Project reads the six elements of its viewport sequence (x, y, width, height, minZ, maxZ) using PySequence_GetItem, which returns a new reference, converts them with PyLong_AsLong and PyFloat_AsDouble, and never calls Py_DECREF on any of the six objects. Because Python callers build a fresh viewport tuple per projected point (for example a SceneContainer's 1024 x 700 viewport with 0.0 and 1.0), every call permanently leaks 4 freshly allocated 32-byte objects (width, height, minZ, maxZ; x=0 and y=0 are immortal small ints) at refcount 1 with zero pointers anywhere in process memory. On a live 37+ hour Stillness session this accumulated 10.4 GiB across 10,401 CPython arenas (~300 million leaked 32-byte int/float orphans). Offline verification against the shipped _geo2.pyd confirms per-element refcount delta [0, 0, +1, +1, +1, +1] and exactly 4.00 leaked blocks per call over 20,000 calls.
+
+Change (upstream C++): call Py_DECREF on each object returned by PySequence_GetItem (or read borrowed items via PySequence_Fast_ITEMS) in Vec3Project, Vec3ProjectArray, and Multiply.
+
+Runtime workaround (patches/inventory_fixes.py and runtime/apply_fixes.py): wrap geo2.Vec3Project to pass one cached 6-tuple per distinct viewport (capped at 64 entries) so extra references accumulate harmlessly on the cached objects instead of stranding new heap objects (0.00 leaked blocks per call, identical output across 50 projected points).
+
 ## Repository contents
 
-- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 6, 8, and 9, including off-screen label refresh (Fix 1), mutation-safe list copies (Fix 4), bounded parallel container prefetch (Fix 5), targeted Digital Chemistry description eviction (Fix 6), static TypeInfo memoization (Fix 8), and SpringDampedState numeric/NaN guards (Fix 9).
+- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 6, 8, 9, and 10, including off-screen label refresh (Fix 1), mutation-safe list copies (Fix 4), bounded parallel container prefetch (Fix 5), targeted Digital Chemistry description eviction (Fix 6), incremental NearbyWatch diff + static TypeInfo memoization (Fix 8), SpringDampedState numeric/NaN guards (Fix 9), and CachedViewportProject workaround (Fix 10).
 - tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all reference helpers, fallback paths, cache invalidation, partial failures, concurrency batching, and NaN/backward-dt spring guards.
 - TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle (Fixes 4 and 5), Digital Chemistry oracle (Fix 6), GC calibration (Fix 7), Ghost Protocol NearbyWatch oracle (Fix 8), SpringDampedValue NaN oracle + live py-spy profile (Fix 9), and live Stillness DXGI/xperf context.
 
