@@ -20,7 +20,7 @@ Each fix below was measured independently against unmodified EVE Frontier build 
 | 9. Guard NaN / backward-dt springs | Poisoned HUD SpringDampedValue (e.g. AttitudeAxis) | Stops permanent per-frame exception + Sentry serialization loop | Live Stillness: 17.0 -> 24.8 FPS (+46%), p99 161 -> 81 ms, >100 ms stalls 27 -> 1 |
 | 10. Release leaked _geo2.pyd refs (Vec3Project + 4 siblings) | Projected 3D HUD/callout/camera points (every frame) | Eliminates 10+ GiB / 300 M-object native refcount memory leak | 4.00 -> 0.00 leaked 32-byte blocks per call (-100%) |
 
-Not covered by these fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details.
+Not covered by these fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details, and https://ghost.waka.mx/reference/bugs/ for the broader list of live-verified Ghost Protocol API bugs and workarounds.
 
 ## Measured details
 
