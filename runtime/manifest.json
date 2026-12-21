@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "release_tag": "v0.2.1",
-  "target_build": 3871971,
-  "code_ccp_sha256": "72be55d830db7382fb535e3891b386c200f67c61b2f02920bf8144b158114be1",
+  "release_tag": "v0.2.2",
+  "target_build": 3873431,
+  "code_ccp_sha256": "261b860610ff8e3c0f2c2bd949301a76dba5268b9452f958d820b5517611f423",
   "kill_switch": false,
   "kill_switch_reason": null,
   "overlay_script_url": "apply_fixes.py",

@@ -1,6 +1,6 @@
 # ghost-bug
 
-Client-side Python fix proposals, live Stillness A/B verifications, and profiling reports for Cycle 8 performance bottlenecks in EVE Frontier (verified on Stillness builds 3869583 and 3871971 / Sigils 0.8.3.0).
+Client-side Python fix proposals, live Stillness A/B verifications, and profiling reports for Cycle 8 performance bottlenecks in EVE Frontier (verified on Stillness builds 3869583, 3871971 / 0.8.3.0, and 3873431 / 0.8.3.1).
 
 This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase. Live in-memory A/B verification used our separate Fenris-only QA loader at https://github.com/wakamex/ghost-patcher (do not run on live servers unless you work for Fenris; modifying a running client violates the EULA).
 
