@@ -149,3 +149,50 @@ class SharedCargoViewCache:
 
     def invalidate(self) -> None:
         self._views.clear()
+
+
+def prefetch_missing_containers(
+    container_ids: Iterable[int],
+    *,
+    is_cached: Callable[[int], bool],
+    fetch_container: Callable[[int, bool], None],
+    run_parallel: Callable[[list[Callable[[], None]]], None],
+    include_self_item: bool = False,
+    max_concurrency: int | None = None,
+) -> int:
+    """Drop-in prefetch helper for `frontier/creation/client/containers/cargo.py`.
+
+    Before `creation_cargo_items` or `creation_cargo_view` iterates `container_ids` sequentially,
+    prefetches every uncached container concurrently (using `uthread.parallel` in the client,
+    optionally bounded in batches of `max_concurrency`, e.g. 8).
+
+    - Pass `include_self_item=False` on the item-list path (`GetInventoryFromId` + `List`) and
+      `include_self_item=True` on the capacity/view path (also warms `GetSelfInvItem`) so the
+      item-list path does not incur N extra RPCs after cache invalidation.
+    - Swallows per-container exceptions during prefetch so the existing sequential loop raises
+      the exact original error on the failing container while keeping healthy containers cached.
+
+    Returns the number of uncached containers scheduled for prefetch.
+    """
+    missing: list[int] = []
+    seen: set[int] = set()
+    for cid in container_ids:
+        if cid not in seen and not is_cached(cid):
+            seen.add(cid)
+            missing.append(cid)
+    if not missing:
+        return 0
+
+    def _safe_fetch(cid: int) -> None:
+        try:
+            fetch_container(cid, include_self_item)
+        except Exception:
+            pass
+
+    tasks = [lambda cid=cid: _safe_fetch(cid) for cid in missing]
+    if max_concurrency is not None and max_concurrency > 0:
+        for start in range(0, len(tasks), max_concurrency):
+            run_parallel(tasks[start : start + max_concurrency])
+    else:
+        run_parallel(tasks)
+    return len(missing)

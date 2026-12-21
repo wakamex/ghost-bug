@@ -63,22 +63,28 @@ Notes on Tier 3:
 - *The single 128.88 ms outlier at N=50 fixed was an offline harness artifact on the first UpdateItem call, where lg.Info lazily started the log service on the main tasklet (RuntimeError: Main tasklet cannot block in Synchro) and triggered the overlay's fallback to self.Refresh(); once the log service was running, N=300 fixed had zero fallbacks and a 18.69 ms maximum frame time across all 20 ticks.
 - Total GPU cost matches Tier 2 closely: roughly 17 ms of steady DX11 frame/vsync overhead plus the Tier 2 CPU/layout/font cost (89 ms + 17 ms = 106 ms at 50 stacks; 156 ms + ~33 ms = 189 ms at 300 stacks), and Fix 1 removes the entire dropped-frame hitch at 60 Hz (benchmark process used 189 MB dedicated VRAM, ~1% 3D engine load).
 
-## Multi-container cargo oracle results (Fix 4 and sequential open diagnosis)
+## Multi-container cargo oracle results (Fixes 4 and 5)
 
-Run against the unmodified client's invCache, invCacheContainer, ShipCargo, frontier.creation.client.containers.cargo, and frontier.inventory.client.creation_cargo_picker across N = 2, 10, 20, and 30 cargo containers (8 neoType stacks per container) against a call-counting fake server (timings under Wine, ~3x to 4x slower than native Windows).
+Run against the unmodified client's invCache, invCacheContainer, ShipCargo, frontier.creation.client.containers.cargo, and frontier.inventory.client.creation_cargo_picker across N = 2, 10, 20, and 30 cargo containers (8 neoType stacks per container) against a call-counting fake server.
 
-### Sequential server calls on cold inventory open (3N + 3)
+### Parallel container prefetch on cold inventory open (Fix 5, 4N + 3 calls)
 
-On first inventory open, after a session change, or after InvalidateCache (for example on a location change), each container triggers GetInventoryFromId, List (cargo), GetSelfInvItem (from the first GetCapacity reading typeID), and GetVariantDetails sequentially, plus shared ship/descriptor lookups:
+On first inventory open, after a session change, or after InvalidateCache (for example a location change), each container triggers GetInventoryFromId, List (cargo), GetSelfInvItem (from the first GetCapacity reading typeID), and GetVariantDetails sequentially, plus shared ship and descriptor lookups (4N + 3 total calls: 123 calls at 30 containers).
 
-| Containers (N) | Sequential server calls | Open + 1 change at 100 ms RTT |
-| --- | --- | --- |
-| 2 | 9 | 1.2 s |
-| 10 | 33 | 4.4 s |
-| 20 | 63 | 8.5 s |
-| 30 | 93 | 12.5 s |
+Tested with a scheduler-aware fake server using blue.synchro.SleepWallclock (100 ms per round trip) driven by blue.os.Pump() so uthread.parallel tasklets genuinely overlap. "Open" covers cargo items, capacity gauge, and picker fills. Items, capacity, and picker fills matched identically at every size, and total server calls by kind were unchanged (at N = 30: 31 GetInventoryFromId, 31 List, 30 GetSelfInvItem, 30 GetVariantDetails, 1 GetItemDescriptor):
 
-Under elevated server inventory latency (1 to 5 s per RPC), 10 to 30 containers fetched serially can stall inventory open for tens of seconds to minutes.
+| Containers | Shipped (100 ms RTT) | Fixed (100 ms RTT) | RTTs deep | Speedup |
+| --- | --- | --- | --- | --- |
+| 2 | 1.12 s (11 calls) | 0.71 s (11 calls) | 11.2 -> 7.1 | 1.6x |
+| 10 | 4.37 s (43 calls) | 0.71 s (43 calls) | 43.7 -> 7.1 | 6.1x |
+| 20 | 8.43 s (83 calls) | 0.72 s (83 calls) | 84.3 -> 7.2 | 11.7x |
+| 30 | 12.53 s (123 calls) | 0.73 s (123 calls) | 125.3 -> 7.3 | 17.2x |
+
+Edge cases verified on Fix 5:
+
+- Single container List failure: prefetch catches the error and lets the shipped sequential path raise the exact same RuntimeError on that container; healthy containers remain cached, cutting the retry open from 8 calls to 2 calls once the server recovers.
+- Cache invalidation (InvalidateCache on location change): prefetch refetches only dropped entries with zero extra calls (12 shipped -> 12 fixed), provided the item-list path skips GetSelfInvItem and only the capacity/view path fetches it.
+- Server burst cap: uncapped uthread.parallel issues up to N concurrent requests on open; capping batch concurrency around 8 in production limits burst load while retaining most of the speedup.
 
 ### Duplicate per-change cargo rescans (Fix 4)
 

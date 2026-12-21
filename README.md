@@ -6,7 +6,7 @@ This repository ships no patcher, binary, or game files. It provides standalone 
 
 ## FPS and freeze impact at a glance
 
-Measured on Windows (NVIDIA GeForce RTX 3080, 3840 x 2160, 60 Hz vsync = 16.7 ms frame budget) using the client's own DirectX 11 renderer offline (Fix 1) and the unmodified client Python inventory stack (Fixes 2 to 4).
+Measured on Windows (NVIDIA GeForce RTX 3080, 3840 x 2160, 60 Hz vsync = 16.7 ms frame budget) using the client's own DirectX 11 renderer offline (Fix 1) and the unmodified client Python inventory stack (Fixes 2 to 5).
 
 | Case | Shipped | Fixed | Impact |
 | --- | --- | --- | --- |
@@ -16,11 +16,11 @@ Measured on Windows (NVIDIA GeForce RTX 3080, 3840 x 2160, 60 Hz vsync = 16.7 ms
 | Pure moves, neoType stacks (Fix 2) | 30 refetches / 30 changes | 10 refetches | -100% pure-move RPCs |
 | Variant density reload, 12 types (Fix 3) | 10 RPCs / 120 lookups | 1 RPC / 12 lookups | -90% RPCs |
 | 30-container ship, per change (Fix 4, Wine) | ~35 ms (5 scans) | ~8 ms (1 scan) | -77% scan work |
-| Cold open, 30-container ship (Fix 5) | 93 serial RPCs (12.5 s @ 100 ms RTT) | ~3 parallel RTTs (~0.3 s, pending) | Fixes open hang |
+| Cold open, 30-container ship (Fix 5, 100 ms RTT) | 12.53 s (123 serial RPCs) | 0.73 s (~7 RTTs deep) | 17.2x faster open |
 
 What these fixes do and do not cover:
 
-- Covered: per-tick UI freezes while Inventory is open (Fix 1), unnecessary variant RPCs (Fixes 2 and 3), duplicate multi-container rescans per item change (Fix 4), and sequential multi-container open hangs (diagnosed above).
+- Covered: per-tick UI freezes while Inventory is open (Fix 1), unnecessary variant RPCs (Fixes 2 and 3), duplicate multi-container rescans per item change (Fix 4), and sequential multi-container open hangs (Fix 5).
 - Not covered: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and separate long-session baseline client CPU saturation (main-thread Python/GC and TBB worker-thread spin even with all windows closed).
 
 ## Applying the fixes upstream
@@ -67,11 +67,19 @@ Current behavior: after a single item change on a multi-container ship, the loca
 
 Change: cache `(containers, items)` per `(creation.item_id, sorted module keys)`, return shallow copies or frozen tuples so callers cannot mutate shared state, and clear the cache on invCache OnItemChange, OnItemsChanged, OnCapacityChange, and OnSessionChanged.
 
+### Fix 5: Prefetch uncached ship containers in parallel on inventory open
+
+Where: frontier/creation/client/containers/cargo.py, before the loops in creation_cargo_items and creation_cargo_view (about 15 lines).
+
+Current behavior: on first inventory open, after a session change, or after InvalidateCache (such as a location change), each container module triggers GetInventoryFromId, List (cargo), GetSelfInvItem (from the first GetCapacity), and GetVariantDetails one after another (4N + 3 serial RPCs: 123 calls / 12.53 s at 30 containers with a 100 ms RTT).
+
+Change: find containers not yet in invCache and prefetch them concurrently with uthread.parallel (optionally capped around 8 concurrent fetches if burst rate matters). Fetch GetInventoryFromId + List on the item-list path, and include GetSelfInvItem only on the capacity/view path so the item-list path incurs zero extra RPCs after invalidation. Catch per-container errors during prefetch so the existing sequential path still raises the original error while healthy containers remain cached.
+
 ## Repository contents
 
-- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 4, including an optional refresh_offscreen_label hook for Fix 1 and mutation-safe list copies for Fix 4.
-- tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all four fixes, fallback paths, cache invalidation, and mutation isolation.
-- TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle, live Stillness DXGI/xperf context, and known caveats.
+- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 5, including off-screen label refresh (Fix 1), mutation-safe list copies (Fix 4), and bounded parallel container prefetch (Fix 5).
+- tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all five fixes, fallback paths, cache invalidation, partial failures, and concurrency batching.
+- TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle (Fixes 4 and 5), live Stillness DXGI/xperf context, and known caveats.
 
 ## Running local tests
 

@@ -9,6 +9,7 @@ from patches.inventory_fixes import (
     MemoizedVariantDensities,
     SharedCargoViewCache,
     handle_variant_details_changed,
+    prefetch_missing_containers,
     should_mark_variant_stale,
 )
 
@@ -241,6 +242,70 @@ class InventoryFixesTest(unittest.TestCase):
         # None creation passes through without caching.
         self.assertEqual(cache(None), ([], []))
         self.assertEqual(scans, 4)
+
+    def test_parallel_cargo_prefetch_batches_errors_and_self_item_split(self) -> None:
+        cached_list: set[int] = set()
+        cached_self: set[int] = set()
+        batch_sizes: list[int] = []
+        fail_ids = {2}
+
+        def fake_fetch(cid: int, include_self: bool) -> None:
+            if cid in fail_ids:
+                raise RuntimeError(f"server refused container {cid}")
+            cached_list.add(cid)
+            if include_self:
+                cached_self.add(cid)
+
+        def fake_parallel(tasks: list) -> None:
+            batch_sizes.append(len(tasks))
+            for fn in tasks:
+                fn()
+
+        # Item-list path: include_self_item=False, bounded to 8 at once, skips self-item RPC.
+        cids = list(range(1, 11))
+        scheduled = prefetch_missing_containers(
+            cids,
+            is_cached=lambda cid: cid in cached_list,
+            fetch_container=fake_fetch,
+            run_parallel=fake_parallel,
+            include_self_item=False,
+            max_concurrency=8,
+        )
+        self.assertEqual(scheduled, 10)
+        self.assertEqual(batch_sizes, [8, 2])
+        self.assertEqual(cached_self, set())
+        # Container 2 failed inside prefetch without raising, while the other 9 stayed cached.
+        self.assertNotIn(2, cached_list)
+        self.assertEqual(len(cached_list), 9)
+
+        # Retry after container 2 recovers only fetches the 1 missing container.
+        fail_ids.clear()
+        batch_sizes.clear()
+        scheduled_retry = prefetch_missing_containers(
+            cids,
+            is_cached=lambda cid: cid in cached_list,
+            fetch_container=fake_fetch,
+            run_parallel=fake_parallel,
+            include_self_item=True,
+            max_concurrency=8,
+        )
+        self.assertEqual(scheduled_retry, 1)
+        self.assertEqual(batch_sizes, [1])
+        self.assertEqual(cached_self, {2})
+        self.assertEqual(len(cached_list), 10)
+
+        # Warm cache schedules zero prefetches.
+        batch_sizes.clear()
+        self.assertEqual(
+            prefetch_missing_containers(
+                cids,
+                is_cached=lambda cid: cid in cached_list,
+                fetch_container=fake_fetch,
+                run_parallel=fake_parallel,
+            ),
+            0,
+        )
+        self.assertEqual(batch_sizes, [])
 
 
 if __name__ == "__main__":
