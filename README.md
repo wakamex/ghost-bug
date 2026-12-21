@@ -83,7 +83,7 @@ The client keeps CPython's default GC thresholds (700, 10, 10) and never calls g
 
 ### Live Stillness client A/B verification (Fixes 1, 4, 6, 8, and 9 applied live in memory)
 
-Measured on a live 37+ hour Stillness session (windows closed, ship stationary in shade; 60 s non-blocking py-spy at 100 Hz and 30 s DXGI Present capture before vs after applying the revertable runtime overlay in memory, then cleanly reverted):
+Measured as one consecutive A/B pair on a live 37+ hour Stillness session (windows closed, ship stationary in shade; one 60 s non-blocking py-spy at 100 Hz and one 30 s DXGI Present capture before vs after applying the revertable runtime overlay in memory, then cleanly reverted):
 
 | Metric | Before overlay | After overlay | Change |
 | --- | --- | --- | --- |
@@ -95,7 +95,7 @@ Measured on a live 37+ hour Stillness session (windows closed, ship stationary i
 | SpringDamped CPU (py-spy) | 19.13% (559/2,922) | 1.05% (25/2,376) | -94.5% |
 | AttitudeAxis NaN / Sentry (py-spy) | 14.44% (422/2,922) | 0.25% (6/2,376) | -98.3% |
 
-Fix 9 healed the already-poisoned AttitudeAxis NaN spring on the very next frame and removed Sentry breadcrumb serialization (_serialize_node, format_timestamp) from the top functions, lifting live FPS by +46% and cutting >100 ms stalls from 27 to 1. On Fix 8, live type_info samples fell from 0.48% to 0.21%, while total NearbyWatch remained ~5.5% to 6.4% because Park.IterBallIdsByDistance, Park.GetBall, and ball_item dominate the remaining ballpark walk.
+Fix 9's SpringDampedState guard alone healed the already-poisoned AttitudeAxis NaN spring on the next frame (since signals.Signal captures handler functions at connect time, patching SpringDampedState.update is what reaches existing widgets), removing Sentry breadcrumb serialization (_serialize_node, format_timestamp) from the top functions, lifting live FPS by +46%, and cutting >100 ms stalls from 27 to 1. On Fix 8a (type_info cache alone), live type_info samples fell from 0.48% to 0.21%, while total NearbyWatch remained ~5.5% to 6.4% because Park.IterBallIdsByDistance, Park.GetBall, and ball_item dominate the remaining ballpark walk (addressed by the Fix 8b incremental ball-ID diff above).
 
 ## Applying the fixes upstream
 
