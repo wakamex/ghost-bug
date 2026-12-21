@@ -542,6 +542,47 @@ def _apply_fix10_vec3project_viewport_cache():
     return undo
 
 
+def _apply_fix11_modules_frame_cache(ttl: float = 0.015):
+    from client_api.client.game_context import LiveGameContext as C
+
+    shipped_modules = C.modules
+    shipped_issue = C.__dict__["_issue"]
+    shipped_issue_fn = shipped_issue.__func__ if isinstance(shipped_issue, staticmethod) else shipped_issue
+    cache: dict[str, Any] = {"at": 0.0, "key": None, "value": None}
+
+    def modules(self):
+        try:
+            creation = self._service("creation").get_active_creation()
+            key = None if creation is None else creation.item_id
+            now = time.perf_counter()
+            if cache["value"] is not None and cache["key"] == key and (now - cache["at"]) < ttl:
+                return list(cache["value"])
+        except Exception:
+            key = None
+        value = shipped_modules(self)
+        try:
+            cache["at"] = time.perf_counter()
+            cache["key"] = key
+            cache["value"] = list(value)
+        except Exception:
+            cache["value"] = None
+        return value
+
+    def _issue(*args, **kwargs):
+        cache["value"] = None
+        return shipped_issue_fn(*args, **kwargs)
+
+    C.modules = modules
+    C._issue = staticmethod(_issue) if isinstance(shipped_issue, staticmethod) else _issue
+
+    def undo():
+        C.modules = shipped_modules
+        C._issue = shipped_issue
+        cache["value"] = None
+
+    return undo
+
+
 FIX_APPLIERS = {
     "fix1_container_inplace": _apply_fix1_container_inplace,
     "fix2_invcache_pure_moves": _apply_fix2_invcache_pure_moves,
@@ -553,6 +594,7 @@ FIX_APPLIERS = {
     "fix8_nearby_type_cache": _apply_fix8_nearby_type_cache,
     "fix9_spring_finite_guard": _apply_fix9_spring_finite_guard,
     "fix10_vec3project_viewport_cache": _apply_fix10_vec3project_viewport_cache,
+    "fix11_modules_frame_cache": _apply_fix11_modules_frame_cache,
 }
 
 

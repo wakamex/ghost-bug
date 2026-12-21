@@ -6,7 +6,7 @@
   "kill_switch": false,
   "kill_switch_reason": null,
   "overlay_script_url": "apply_fixes.py",
-  "overlay_script_sha256": "41a9f32a0e83ae2e7398a27442d65c7b0ffb98d31b55fecb3d5fe2c917675273",
+  "overlay_script_sha256": "bb6af9913dd02185fa837b1021b01c6fdac34a1199a47350b69395de18f7e349",
   "fixes": [
     {
       "id": "fix1_container_inplace",
@@ -64,12 +64,12 @@
     },
     {
       "id": "fix7_gc_freeze",
-      "title": "Freeze long-lived CPython gen2 objects",
+      "title": "Retired (already shipped by CCP via frontier.gc_freeze.client.service)",
       "target_symbol": "gc.freeze()",
-      "impact": "Removes ~93 ms to 370+ ms gen2 GC walk pauses over static startup objects",
-      "summary": "Run gc.collect() and gc.freeze() to move long-lived startup and static data out of CPython 3.12 gen2 traversal (revertable via gc.unfreeze()).",
+      "impact": "Retired: live Stillness already runs GcFreezeService (540,494 frozen objects, 0 gen1/gen2 pauses in 20 s)",
+      "summary": "Retained as disabled for compatibility after live gc.callbacks inspection confirmed CCP already ships frontier/gc_freeze/client/service.py.",
       "revertable": true,
-      "disabled": false
+      "disabled": true
     },
     {
       "id": "fix8_nearby_type_cache",
@@ -95,6 +95,15 @@
       "target_symbol": "geo2.Vec3Project (_geo2.pyd)",
       "impact": "4.00 -> 0.00 leaked 32-byte blocks/call (stops 10+ GiB / 300 M-object memory leak)",
       "summary": "Cache distinct 6-element viewport tuples passed to native geo2.Vec3Project (capped at 64) so its missing Py_DECREF on PySequence_GetItem stops stranding width/height/minZ/maxZ objects every call.",
+      "revertable": true,
+      "disabled": false
+    },
+    {
+      "id": "fix11_modules_frame_cache",
+      "title": "Short-TTL per-creation cache for LiveGameContext.modules (Ghost Protocol)",
+      "target_symbol": "LiveGameContext.modules + LiveGameContext._issue",
+      "impact": "Avoids redundant 32 ms get_live_state rebuilds across ~20 command/watcher call sites within one frame",
+      "summary": "Cache LiveGameContext.modules() per active creation for 15 ms (returning a fresh list copy) and clear immediately on LiveGameContext._issue.",
       "revertable": true,
       "disabled": false
     }

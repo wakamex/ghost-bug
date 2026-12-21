@@ -117,13 +117,12 @@ Notes on Fix 6:
 - Double-fire interaction: a single quantity change fires OnItemChanged immediately and then OnVariantDetailsChanged once the mark_stale refetch returns. The controller's 0.2 s debounce merges them only if the refetch finishes within 0.2 s; under live server latency (> 0.2 s), the full pass runs twice. Fix 2 removes the second trigger on pure moves.
 - Remaining cost (~79 ms at 300 stacks natively, 7.6 ms at 36 stacks, ~0.26 ms/stack/change): slot_quantities still evaluates all 263 recipes on every change. Testing type-filtered recomputation showed 139 of 263 recipes have an open input slot (any type) or match the changed type, cutting the Wine remainder by only about a third (36 stacks 7.8 -> 4.4 ms, 300 stacks 54.0 -> 34.7 ms); a larger reduction would require incremental per-recipe totals or evaluating only visible recipe entries.
 
-## CPython 3.12 gen2 GC calibration (Fix 7)
+## CPython 3.12 gen2 GC verification (Fix 7, retired)
 
-Measured in the client's own Python 3.12.16 interpreter (Wine):
+Retired after live verification on Stillness (2026-12-21):
 
-- Client configuration: default CPython GC thresholds (700, 10, 10), zero calls to gc.freeze().
-- Offline client startup baseline (after booting services and UI, before logging into space): 0.31 M tracked objects, 93 ms full gen2 collection.
-- Synthetic small-object scaling: 1 M tracked objects = 88 ms, 3 M = 279 ms, 6 M = 371 ms (60 to 90 ms per million small objects; real client objects cost more to traverse); ~0 ms after gc.freeze().
+- Live 20-second read-only gc.callbacks probe (no GC settings changed): 540,494 frozen objects already present at runtime, thresholds (700, 10, 10), counts (43, 11, 9); only 5 gen0 collections totaling 2.3 ms (median 0.43 ms, max 0.7 ms), 0 gen1 collections, 0 gen2 collections, and 0 collections over 10 ms.
+- Code inspection confirmed build 3869583 already ships frontier/gc_freeze/client/service.py (GcFreezeService, which imports gc as _gc, freezes after gen2 collections, and refreezes on charid/solarsystemid session changes). Earlier offline calibration (0.31 M tracked objects, 93 ms gen2 pause) did not boot GcFreezeService. Fix 7 is therefore retired as already shipped.
 
 ## Ghost Protocol ballpark scan oracle (Fix 8a and Fix 8b)
 
@@ -194,6 +193,19 @@ Root cause and offline verification against the identical build 3869583 _geo2.py
 | Projected screen coordinates (50 test points) | Reference | Identical |
 
 Caveat: Fix 10 is confirmed offline against the exact shipped _geo2.pyd binary. Live runtime confirmation during a crowded viewport-projection burst has not yet been captured (a 10 s tracemalloc diff probe in empty open space showed zero Vec3Project calls, consistent with the leak firing only when projecting callouts/overlays/SceneContainer viewports). The proper upstream fix is calling Py_DECREF on all 6 PySequence_GetItem references in _geo2.pyd.
+
+## Ghost Protocol LiveGameContext.modules frame cache (Fix 11)
+
+Live Tracy Python-zone profiling (5 s, Inventory open, parked) measured LiveGameContext.modules() at 32 ms per call across 13 calls in 5 s, with 224 of 227 ms inside ModuleActionProvider.get_live_state (loaded charge, active effect, reload, online state, timer, cooldown), invoked from roughly 20 command and watcher call sites.
+
+Offline verification (9/9 unit checks against the client's LiveGameContext.modules and _issue):
+
+- Reuses one computation inside the 15 ms TTL window for the same active creation.
+- Returns equal, independent list copies so caller mutations never leak into the cache.
+- Recomputes after TTL expiry, on active-creation change, or immediately after LiveGameContext._issue (preserving _issue as a staticmethod).
+- Undo restores both LiveGameContext.modules and LiveGameContext._issue cleanly.
+
+Live 60 s non-blocking py-spy before/after confirmation on Stillness is queued behind pilot approval.
 
 ## Live Stillness baseline context (2026-12-20 and 2026-12-21, build 3869583)
 
