@@ -6,7 +6,7 @@
   "kill_switch": false,
   "kill_switch_reason": null,
   "overlay_script_url": "apply_fixes.py",
-  "overlay_script_sha256": "a7c8d510188b1313897a80fddb637c16d442f1d7b322e8b6b9cdc795d61eab43",
+  "overlay_script_sha256": "41a9f32a0e83ae2e7398a27442d65c7b0ffb98d31b55fecb3d5fe2c917675273",
   "fixes": [
     {
       "id": "fix1_container_inplace",

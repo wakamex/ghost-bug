@@ -113,14 +113,14 @@ def _apply_fix3_memoized_densities():
                 if vid not in known and vid not in seen_unseen:
                     seen_unseen.add(vid)
                     unseen.append(vid)
-            if unseen:
-                fetched = shipped(unseen)
-                for vid in unseen:
-                    if vid in fetched:
-                        known[vid] = fetched[vid]
-            return {vid: known[vid] for vid in ordered if vid in known}
         except Exception:
             return shipped(variant_ids)
+        if unseen:
+            fetched = shipped(unseen)
+            for vid in unseen:
+                if vid in fetched:
+                    known[vid] = fetched[vid]
+        return {vid: known[vid] for vid in ordered if vid in known}
 
     module._variant_densities = _variant_densities
 
@@ -162,15 +162,15 @@ def _apply_fix4_shared_cargo_view():
         return val
 
     def creation_cargo_view(creation):
+        if creation is None:
+            return shipped(creation)
         try:
-            if creation is None:
-                return shipped(creation)
             key = (creation.item_id, tuple(sorted(creation.modules)))
-            if key not in views:
-                views[key] = shipped(creation)
-            return _clone_view(views[key])
         except Exception:
             return shipped(creation)
+        if key not in views:
+            views[key] = shipped(creation)
+        return _clone_view(views[key])
 
     patched_mods = []
     for mod in list(sys.modules.values()):
@@ -318,11 +318,15 @@ def _apply_fix8_nearby_type_cache():
     def type_info(self, type_id):
         try:
             info = cache.get(type_id)
-            if info is None:
-                info = cache[type_id] = shipped_ti(self, type_id)
-            return info
         except Exception:
             return shipped_ti(self, type_id)
+        if info is None:
+            info = shipped_ti(self, type_id)
+            try:
+                cache[type_id] = info
+            except Exception:
+                pass
+        return info
 
     LiveGameContext.type_info = type_info
 
@@ -516,19 +520,18 @@ def _apply_fix10_vec3project_viewport_cache():
     limit = 64
 
     def Vec3Project(point, viewport, *rest):
+        held = viewport
         try:
             key = tuple(viewport)
-        except Exception:
-            return shipped(point, viewport, *rest)
-        try:
-            held = cache.get(key)
-            if held is None:
+            cached = cache.get(key)
+            if cached is None:
                 if len(cache) >= limit:
                     cache.clear()
-                held = cache[key] = key
-            return shipped(point, held, *rest)
+                cached = cache[key] = key
+            held = cached
         except Exception:
-            return shipped(point, viewport, *rest)
+            held = viewport
+        return shipped(point, held, *rest)
 
     geo2.Vec3Project = Vec3Project
 

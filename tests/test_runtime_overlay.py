@@ -213,9 +213,23 @@ class TestRuntimeOverlay(unittest.TestCase):
         self.assertEqual(r2, (1028.0, 705.0, 0.5))
         self.assertIs(seen_viewports[0], seen_viewports[1])
 
+        # Shipped exception must propagate after a single call (never called twice)
+        err_calls = []
+
+        def raising_project(point, viewport, *rest):
+            err_calls.append(viewport)
+            raise ValueError("bad matrix")
+
+        sys._ghost_patcher["undos"].pop("fix10_vec3project_viewport_cache")()
+        geo2_mod.Vec3Project = raising_project
+        self.assertTrue(apply_selected(["fix10_vec3project_viewport_cache"])["ok"])
+        with self.assertRaises(ValueError):
+            geo2_mod.Vec3Project((1.0, 2.0, 3.0), (0, 0, 1024, 700, 0.0, 1.0))
+        self.assertEqual(len(err_calls), 1)
+
         # Revert restores original function
         sys._ghost_patcher["undos"].pop("fix10_vec3project_viewport_cache")()
-        self.assertIs(geo2_mod.Vec3Project, fake_vec3project)
+        self.assertIs(geo2_mod.Vec3Project, raising_project)
 
 
 if __name__ == "__main__":
