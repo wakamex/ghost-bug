@@ -196,3 +196,39 @@ def prefetch_missing_containers(
     else:
         run_parallel(tasks)
     return len(missing)
+
+
+def evict_changed_descriptions(
+    cached_descriptions: dict[int, Any],
+    *,
+    item_id: int | None = None,
+    item_ids: Iterable[int] | None = None,
+    clear_all_when_none: bool = False,
+) -> int:
+    """Drop-in cache invalidation helper for `frontier/digitalchemistry/client/controller.py`.
+
+    In `RecipePageController.OnItemChanged(self, item, change)` and
+    `RecipePageController.OnVariantDetailsChanged(self, item_ids)`, clearing the entire
+    `self._candidates` description cache forces `utility.describe -> compute_matching_traits`
+    to re-run on every reachable stack across all 263 recipes after a single stack change.
+
+    Instead, evict only the changed item ID(s) so unchanged stacks reuse their cached
+    descriptions while the modified stack is re-described with its updated quantity/stats.
+    Pass `clear_all_when_none=True` on `OnVariantDetailsChanged` so `item_ids=None` still
+    triggers a full reset.
+
+    Returns the number of evicted entries.
+    """
+    if item_id is not None:
+        return 1 if cached_descriptions.pop(item_id, None) is not None else 0
+    if item_ids is None:
+        if clear_all_when_none:
+            removed = len(cached_descriptions)
+            cached_descriptions.clear()
+            return removed
+        return 0
+    removed = 0
+    for changed_id in item_ids:
+        if cached_descriptions.pop(changed_id, None) is not None:
+            removed += 1
+    return removed

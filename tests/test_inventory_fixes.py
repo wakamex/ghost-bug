@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from patches.inventory_fixes import (
     MemoizedVariantDensities,
     SharedCargoViewCache,
+    evict_changed_descriptions,
     handle_variant_details_changed,
     prefetch_missing_containers,
     should_mark_variant_stale,
@@ -306,6 +307,27 @@ class InventoryFixesTest(unittest.TestCase):
             0,
         )
         self.assertEqual(batch_sizes, [])
+
+    def test_evict_changed_descriptions_targeted_and_full_clear(self) -> None:
+        cache = {i: f"desc-{i}" for i in range(1, 301)}
+
+        # Single item change evicts only that item, leaving 299 cached.
+        self.assertEqual(evict_changed_descriptions(cache, item_id=42), 1)
+        self.assertNotIn(42, cache)
+        self.assertEqual(len(cache), 299)
+        self.assertEqual(evict_changed_descriptions(cache, item_id=42), 0)
+
+        # Batch variant refresh evicts only the listed item IDs.
+        self.assertEqual(evict_changed_descriptions(cache, item_ids=[10, 20, 999]), 2)
+        self.assertNotIn(10, cache)
+        self.assertNotIn(20, cache)
+        self.assertEqual(len(cache), 297)
+
+        # None with clear_all_when_none=False is a no-op; with True resets everything.
+        self.assertEqual(evict_changed_descriptions(cache, item_ids=None, clear_all_when_none=False), 0)
+        self.assertEqual(len(cache), 297)
+        self.assertEqual(evict_changed_descriptions(cache, item_ids=None, clear_all_when_none=True), 297)
+        self.assertEqual(len(cache), 0)
 
 
 if __name__ == "__main__":

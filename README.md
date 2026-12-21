@@ -4,19 +4,20 @@ Client-side Python fix proposals and benchmarks for Cycle 8 inventory lag in EVE
 
 This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase.
 
-## Impact across all five fixes
+## Impact across all six fixes
 
 Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using offline runtime overlays without modifying installed files).
 
 | Fix | Trigger | What changes for the player | Measured gain |
 | --- | --- | --- | --- |
 | 1. In-place row update | Stack change with Inventory open | Removes 0.1 to 0.2 s UI freeze (~5 to 10 dropped 60 Hz frames) per tick | 189 -> 16.9 ms at 300 stacks (DX11 4K) |
-| 2. Skip pure-move refetch | Moving a stack between containers | Stops pure moves from firing variant RPCs and Fix 1 rebuilds | -100% pure-move refetches |
+| 2. Skip pure-move refetch | Moving a stack between containers | Stops pure moves from firing variant RPCs and Fix 1/6 rebuilds | -100% pure-move refetches |
 | 3. Cache variant densities | Network-inventory reload | Stops re-fetching immutable material densities every reload | -90% RPCs on repeat reloads |
 | 4. Share cargo view scan | Item change on multi-container ship | Cuts 5 duplicate full-ship container scans down to 1 | -77% scan time at 30 containers |
 | 5. Parallel container open | Cold Inventory open on multi-container ship | Collapses 4N + 3 serial server calls into ~7 round trips | 12.53 -> 0.73 s at 30 containers (17.2x) |
+| 6. Keep material descriptions | Stack change with Digital Chemistry open | Stops re-evaluating every stack's traits across all 263 recipes | 545 -> 87 ms native / 380 -> 64 ms Wine (-84%) |
 
-Not covered by these five fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and separate long-session baseline client CPU saturation (main-thread Python/GC and TBB worker-thread spin even with all windows closed). See TESTING.md for full details.
+Not covered by these six fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and separate long-session baseline client CPU saturation (main-thread Python/GC and TBB worker-thread spin even with all windows closed). See TESTING.md for full details.
 
 ## Measured details
 
@@ -50,6 +51,16 @@ Measured with the unmodified client inventory stack against a tasklet-overlappin
 | Fix 2 | Variant refetches (20 moves + 10 qty changes) | 30 calls | 10 calls | -100% on pure moves |
 | Fix 3 | Density RPCs (10 reloads of same 12 types) | 10 calls | 1 call | -90% |
 | Fix 4 | Full-ship cargo scans per change (30 containers) | 5 scans (~35 ms Wine) | 1 scan (~8 ms Wine) | -77% scan time |
+
+### Digital Chemistry recipe availability recalc (Fix 6 alone, 263 real recipes)
+
+Measured against the client's 263 recipes and catalogs (132 neoType input materials) after one stack quantity change, with identical availability across all 263 recipes. Native Windows ran at low priority alongside the live client (contended); Wine cross-check is included alongside:
+
+| Distinct stacks | Shipped (native / Wine) | With Fix 6 (native / Wine) | Reduction |
+| --- | --- | --- | --- |
+| 36 | 60.3 ms / 43.6 ms | 10.7 ms / 8.1 ms | 5.6x (-82%) |
+| 150 | 255.0 ms / 180.7 ms | 43.9 ms / 27.1 ms | 5.8x (-83%) |
+| 300 | 545.2 ms / 379.7 ms | 87.4 ms / 64.0 ms | 6.2x (-84%) |
 
 ## Applying the fixes upstream
 
@@ -103,11 +114,19 @@ Current behavior: on first inventory open, after a session change, or after Inva
 
 Change: find containers not yet in invCache and prefetch them concurrently with uthread.parallel (optionally capped around 8 concurrent fetches if burst rate matters). Fetch GetInventoryFromId + List on the item-list path, and include GetSelfInvItem only on the capacity/view path so the item-list path incurs zero extra RPCs after invalidation. Catch per-container errors during prefetch so the existing sequential path still raises the original error while healthy containers remain cached.
 
+### Fix 6: Evict only changed stacks from RecipePageController._candidates
+
+Where: frontier/digitalchemistry/client/controller.py, methods RecipePageController.OnItemChanged and RecipePageController.OnVariantDetailsChanged.
+
+Current behavior: both handlers clear self._candidates (every reachable stack's cached material description). The recipe page then runs get_available_quantities across all 263 recipes, re-describing every stack via utility.describe -> compute_matching_traits against catalog bounds even when only 1 stack moved or changed (545 ms native / 380 ms Wine at 300 stacks; and twice per quantity change whenever the mark_stale refetch returns after the 0.2 s debounce).
+
+Change: keep self._candidates across changes and evict only item.itemID on OnItemChanged and each ID in item_ids on OnVariantDetailsChanged (clearing all only when item_ids is None). Remaining follow-up after Fix 6: slot_quantities across all 263 recipes still accounts for ~79 ms at 300 stacks natively (~0.26 ms/stack/change). Filtering by changed stack type only skips roughly half of recipes (139 of 263 have an open input slot or match the type, cutting Wine remainder 54.0 -> 34.7 ms at 300 stacks), so a larger cut would need incremental per-recipe totals or computing only visible entries.
+
 ## Repository contents
 
-- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 5, including off-screen label refresh (Fix 1), mutation-safe list copies (Fix 4), and bounded parallel container prefetch (Fix 5).
-- tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all five fixes, fallback paths, cache invalidation, partial failures, and concurrency batching.
-- TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle (Fixes 4 and 5), live Stillness DXGI/xperf context, and known caveats.
+- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 6, including off-screen label refresh (Fix 1), mutation-safe list copies (Fix 4), bounded parallel container prefetch (Fix 5), and targeted Digital Chemistry description eviction (Fix 6).
+- tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all six fixes, fallback paths, cache invalidation, partial failures, and concurrency batching.
+- TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle (Fixes 4 and 5), Digital Chemistry recipe availability oracle (Fix 6), live Stillness DXGI/xperf context, and known caveats.
 
 ## Running local tests
 

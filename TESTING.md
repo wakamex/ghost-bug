@@ -100,6 +100,23 @@ Once container caches are warm, each item change still causes four separate list
 
 Note: Fix 4 must return shallow copies or frozen tuples of `(containers, items)` so no consumer can mutate a shared cached list. Eight additional modules also walk creation_cargo_view, creation_cargo_items, or ShipCargo.GetCapacity (including frontier.digitalchemistry.client.controller, which listens to OnVariantDetailsChanged); any that go through creation_cargo_view benefit automatically.
 
+## Digital Chemistry controller oracle results (Fix 6)
+
+Run against the client's real 263 recipes, catalogs, describe_rows, and slot_quantities across 36, 150, and 300 stacks spread over the 132 neoType input materials with random stats inside natural bounds. After modifying one stack's quantity, shipped (clearing all of self._candidates) and Fix 6 (evicting only the changed itemID) produced identical availability across all 263 recipes (and availability changed with the quantity move, confirming non-vacuous parity).
+
+Native Windows ran at low priority while the live game client was also running on the same machine (so native times were contended and higher than uncontended Wine); both are reported below:
+
+| Distinct stacks | Shipped native / Wine (ms) | Fix 6 native / Wine (ms) | Speedup (native) |
+| --- | --- | --- | --- |
+| 36 | 60.3 / 43.6 | 10.7 / 8.1 | 5.6x (-82.3%) |
+| 150 | 255.0 / 180.7 | 43.9 / 27.1 | 5.8x (-82.8%) |
+| 300 | 545.2 / 379.7 | 87.4 / 64.0 | 6.2x (-84.0%) |
+
+Notes on Fix 6:
+
+- Double-fire interaction: a single quantity change fires OnItemChanged immediately and then OnVariantDetailsChanged once the mark_stale refetch returns. The controller's 0.2 s debounce merges them only if the refetch finishes within 0.2 s; under live server latency (> 0.2 s), the full pass runs twice. Fix 2 removes the second trigger on pure moves.
+- Remaining cost (~79 ms at 300 stacks natively, 7.6 ms at 36 stacks, ~0.26 ms/stack/change): slot_quantities still evaluates all 263 recipes on every change. Testing type-filtered recomputation showed 139 of 263 recipes have an open input slot (any type) or match the changed type, cutting the Wine remainder by only about a third (36 stacks 7.8 -> 4.4 ms, 300 stacks 54.0 -> 34.7 ms); a larger reduction would require incremental per-recipe totals or evaluating only visible recipe entries.
+
 ## Live Stillness baseline context (2026-12-20 and 2026-12-21, build 3869583)
 
 Three read-only observations on live Stillness explain how these client defects interact with overall client frame pacing and server load:
