@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "release_tag": "v0.1.0",
+  "target_build": 3869583,
+  "code_ccp_sha256": "6181e3ebe5518bd5c088432528fb9edf4b90fc7210713224e8a785545c1fb720",
+  "kill_switch": false,
+  "kill_switch_reason": null,
+  "overlay_script_url": "apply_fixes.py",
+  "overlay_script_sha256": "c4e68859f453883715cce2cf10f384cc1cdd04131d1b30c17bc7542e332f3db5",
+  "fixes": [
+    {
+      "id": "fix1_container_inplace",
+      "title": "Inventory container in-place row update",
+      "target_symbol": "_InvContBase.OnVariantDetailsChanged",
+      "impact": "28x-266x faster per stack change; 5-10 dropped 60 Hz frames -> 0",
+      "summary": "Update only changed item rows in place (plus offscreen cached labels) instead of tearing down and rebuilding the entire container via Refresh(), with safe Refresh() fallback if UpdateItem raises.",
+      "revertable": true,
+      "disabled": false
+    },
+    {
+      "id": "fix2_invcache_pure_moves",
+      "title": "Skip variant refetch on pure location/flag moves",
+      "target_symbol": "invCache.OnItemChange",
+      "impact": "Eliminates 100% of unnecessary GetVariantDetails refetches on drag/drop moves",
+      "summary": "Skip variantdetails.mark_stale when an item change modifies only ixLocationID and/or ixFlag.",
+      "revertable": true,
+      "disabled": false
+    },
+    {
+      "id": "fix3_memoized_densities",
+      "title": "Memoize static variant densities",
+      "target_symbol": "network_inventory._variant_densities",
+      "impact": "-67.5% to -90% variant density lookups per container reload",
+      "summary": "Cache immutable variant_id -> density lookups and query GetLoadedVariantDetails only for unseen variants.",
+      "revertable": true,
+      "disabled": false
+    },
+    {
+      "id": "fix4_shared_cargo_view",
+      "title": "Share creation_cargo_view across listeners",
+      "target_symbol": "frontier.creation.client.containers.cargo.creation_cargo_view",
+      "impact": "-77% multi-container rescan CPU (~35 ms -> ~8 ms at 30 containers)",
+      "summary": "Cache creation_cargo_view per creation (returning shallow copies) until invCache receives an item, capacity, or session change.",
+      "revertable": true,
+      "disabled": false
+    },
+    {
+      "id": "fix5_parallel_cargo_prefetch",
+      "title": "Parallel multi-container cargo prefetch on open",
+      "target_symbol": "frontier.creation.client.containers.cargo.creation_cargo_view/items",
+      "impact": "17.2x faster open at 30 containers (12.53 s -> 0.73 s at 100 ms RTT)",
+      "summary": "Prefetch uncached cargo containers concurrently with uthread.parallel before sequential traversal, keeping GetSelfInvItem on the capacity path only.",
+      "revertable": true,
+      "disabled": false
+    },
+    {
+      "id": "fix6_dchem_keep_descriptions",
+      "title": "Targeted cache eviction in Digital Chemistry controller",
+      "target_symbol": "RecipePageController.OnItemChanged/OnVariantDetailsChanged",
+      "impact": "-84% per-change Digital Chemistry CPU (60..545 ms -> 11..87 ms at 36..300 stacks)",
+      "summary": "Evict only the changed item IDs from self._candidates instead of clearing and re-describing every reachable stack across 263 recipes.",
+      "revertable": true,
+      "disabled": false
+    },
+    {
+      "id": "fix7_gc_freeze",
+      "title": "Freeze long-lived CPython gen2 objects",
+      "target_symbol": "gc.freeze()",
+      "impact": "Removes ~93 ms to 370+ ms gen2 GC walk pauses over static startup objects",
+      "summary": "Run gc.collect() and gc.freeze() to move long-lived startup and static data out of CPython 3.12 gen2 traversal (revertable via gc.unfreeze()).",
+      "revertable": true,
+      "disabled": false
+    },
+    {
+      "id": "fix8_nearby_type_cache",
+      "title": "Cache static TypeInfo in Ghost Protocol ballpark scans",
+      "target_symbol": "LiveGameContext.type_info",
+      "impact": "-84% CPU per 0.5 s NearbyWatch pass (30 -> 4.5 ms at 1,000 balls)",
+      "summary": "Memoize static per-type evetypes lookups inside LiveGameContext.type_info across NearbyWatch, list_nearby, and list_overview.",
+      "revertable": true,
+      "disabled": false
+    },
+    {
+      "id": "fix9_spring_finite_guard",
+      "title": "Guard SpringDampedState against NaN and backward dt",
+      "target_symbol": "graviton.spring_damped_value.SpringDampedState",
+      "impact": "Eliminates permanent 17.5% main-thread CPU burn from NaN attitude-needle Sentry spam",
+      "summary": "Ignore non-finite goals, skip dt <= 0 steps, and snap any non-finite spring (including an already-poisoned NaN spring) back to its finite goal on the next frame.",
+      "revertable": true,
+      "disabled": false
+    }
+  ]
+}

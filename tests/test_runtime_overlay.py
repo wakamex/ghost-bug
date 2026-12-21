@@ -1,0 +1,155 @@
+"""Unit tests for the revertable runtime overlay in runtime/apply_fixes.py."""
+
+from __future__ import annotations
+
+import gc
+import math
+import sys
+import types
+import unittest
+from datetime import datetime, timedelta
+
+from runtime.apply_fixes import apply_selected
+
+
+def _install_fake_module(name: str, attrs: dict) -> types.ModuleType:
+    parts = name.split(".")
+    cur = ""
+    mod = None
+    for i, part in enumerate(parts):
+        cur = part if i == 0 else f"{cur}.{part}"
+        if cur not in sys.modules:
+            m = types.ModuleType(cur)
+            sys.modules[cur] = m
+            if i > 0:
+                setattr(sys.modules[".".join(parts[:i])], part, m)
+        mod = sys.modules[cur]
+    for k, v in attrs.items():
+        setattr(mod, k, v)
+    return mod
+
+
+class TestRuntimeOverlay(unittest.TestCase):
+    def setUp(self):
+        self._saved_modules = dict(sys.modules)
+        if hasattr(sys, "_ghost_patcher"):
+            delattr(sys, "_ghost_patcher")
+
+    def tearDown(self):
+        reg = getattr(sys, "_ghost_patcher", None)
+        if reg is not None:
+            for fn in list(reg["undos"].values()):
+                fn()
+            delattr(sys, "_ghost_patcher")
+        for name in list(sys.modules.keys()):
+            if name not in self._saved_modules:
+                del sys.modules[name]
+        sys.modules.update(self._saved_modules)
+
+    def test_fix1_apply_idempotent_and_revert(self):
+        class FakeCont:
+            def __init__(self):
+                self.items = [types.SimpleNamespace(itemID=10)]
+                self.updated = []
+                self.refreshes = 0
+
+            def UpdateItem(self, rec):
+                self.updated.append(rec.itemID)
+
+            def Refresh(self):
+                self.refreshes += 1
+
+            def OnVariantDetailsChanged(self, itemIDs):
+                self.Refresh()
+
+        _install_fake_module("eve.client.script.ui.shared.container", {"_InvContBase": FakeCont})
+
+        c = FakeCont()
+        c.OnVariantDetailsChanged([10])
+        self.assertEqual(c.refreshes, 1)
+
+        res1 = apply_selected(["fix1_container_inplace"])
+        self.assertTrue(res1["ok"])
+        self.assertEqual(res1["applied"], ["fix1_container_inplace"])
+
+        res2 = apply_selected(["fix1_container_inplace"])
+        self.assertEqual(res2["already_active"], ["fix1_container_inplace"])
+
+        c.OnVariantDetailsChanged([10])
+        self.assertEqual(c.refreshes, 1)
+        self.assertEqual(c.updated, [10])
+
+        sys._ghost_patcher["undos"].pop("fix1_container_inplace")()
+        c.OnVariantDetailsChanged([10])
+        self.assertEqual(c.refreshes, 2)
+
+    def test_fix8_and_fix9_apply_and_revert(self):
+        calls = []
+
+        class FakeCtx:
+            def type_info(self, type_id):
+                calls.append(type_id)
+                return {"type_id": type_id}
+
+        _install_fake_module("client_api.client.game_context", {"LiveGameContext": FakeCtx})
+
+        now = [datetime(2026, 12, 20, 0, 0, 0)]
+
+        class FakeSpring:
+            def __init__(self):
+                self._value = math.nan
+                self._speed = math.nan
+                self._goal = 0.25
+                self._last_update = now[0]
+                self.changes = []
+                self._on_value_changed = self.changes.append
+
+            def _get_time(self):
+                return now[0]
+
+            def _get_zero(self):
+                return 0.0
+
+            @property
+            def goal(self):
+                return self._goal
+
+            @goal.setter
+            def goal(self, v):
+                self._goal = v
+
+            def update(self):
+                dt = (self._get_time() - self._last_update).total_seconds()
+                self._value = self._value + dt
+                self._last_update = self._get_time()
+
+        _install_fake_module("graviton.spring_damped_value", {"SpringDampedState": FakeSpring})
+
+        res = apply_selected(["fix8_nearby_type_cache", "fix9_spring_finite_guard", "fix7_gc_freeze"])
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(len(res["applied"]), 3)
+
+        ctx = FakeCtx()
+        self.assertEqual(ctx.type_info(42), {"type_id": 42})
+        self.assertEqual(ctx.type_info(42), {"type_id": 42})
+        self.assertEqual(len(calls), 1)
+
+        s = FakeSpring()
+        s.goal = math.inf
+        self.assertEqual(s.goal, 0.25)
+        now[0] += timedelta(milliseconds=16)
+        s.update()
+        self.assertEqual(s._value, 0.25)
+        self.assertEqual(s._speed, 0.0)
+        self.assertEqual(s.changes, [0.25])
+
+        # Revert all
+        for fid in list(sys._ghost_patcher["undos"].keys()):
+            sys._ghost_patcher["undos"].pop(fid)()
+        self.assertEqual(ctx.type_info(42), {"type_id": 42})
+        self.assertEqual(len(calls), 2)
+        gc.unfreeze()
+
+
+if __name__ == "__main__":
+    unittest.main()
