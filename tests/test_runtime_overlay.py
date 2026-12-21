@@ -125,9 +125,9 @@ class TestRuntimeOverlay(unittest.TestCase):
 
         _install_fake_module("graviton.spring_damped_value", {"SpringDampedState": FakeSpring})
 
-        res = apply_selected(["fix8_nearby_type_cache", "fix9_spring_finite_guard", "fix7_gc_freeze"])
+        res = apply_selected(["fix8_nearby_type_cache", "fix9_spring_finite_guard"])
         self.assertTrue(res["ok"], res)
-        self.assertEqual(len(res["applied"]), 3)
+        self.assertEqual(len(res["applied"]), 2)
 
         ctx = FakeCtx()
         self.assertEqual(ctx.type_info(42), {"type_id": 42})
@@ -148,7 +148,6 @@ class TestRuntimeOverlay(unittest.TestCase):
             sys._ghost_patcher["undos"].pop(fid)()
         self.assertEqual(ctx.type_info(42), {"type_id": 42})
         self.assertEqual(len(calls), 2)
-        gc.unfreeze()
 
     def test_fix8b_incremental_nearby_watch_parity_and_revert(self):
         from patches.inventory_fixes import diff_nearby_ball_ids

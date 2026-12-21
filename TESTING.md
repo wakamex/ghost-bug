@@ -1,6 +1,6 @@
 # Testing Methodology and Verification Results
 
-This document records how the ten client fixes in patches/inventory_fixes.py and runtime/apply_fixes.py were tested against EVE Frontier build 3869583, the exact numbers measured at each tier, what was real versus stubbed, and every caveat found during verification.
+This document records how the nine client fixes in patches/inventory_fixes.py and runtime/apply_fixes.py were tested against EVE Frontier build 3869583, the exact numbers measured at each tier, what was real versus stubbed, and every caveat found during verification.
 
 ## Test architecture
 
@@ -117,13 +117,6 @@ Notes on Fix 6:
 - Double-fire interaction: a single quantity change fires OnItemChanged immediately and then OnVariantDetailsChanged once the mark_stale refetch returns. The controller's 0.2 s debounce merges them only if the refetch finishes within 0.2 s; under live server latency (> 0.2 s), the full pass runs twice. Fix 2 removes the second trigger on pure moves.
 - Remaining cost (~79 ms at 300 stacks natively, 7.6 ms at 36 stacks, ~0.26 ms/stack/change): slot_quantities still evaluates all 263 recipes on every change. Testing type-filtered recomputation showed 139 of 263 recipes have an open input slot (any type) or match the changed type, cutting the Wine remainder by only about a third (36 stacks 7.8 -> 4.4 ms, 300 stacks 54.0 -> 34.7 ms); a larger reduction would require incremental per-recipe totals or evaluating only visible recipe entries.
 
-## CPython 3.12 gen2 GC verification (Fix 7, retired)
-
-Retired after live verification on Stillness (2026-12-21):
-
-- Live 20-second read-only gc.callbacks probe (no GC settings changed): 540,494 frozen objects already present at runtime, thresholds (700, 10, 10), counts (43, 11, 9); only 5 gen0 collections totaling 2.3 ms (median 0.43 ms, max 0.7 ms), 0 gen1 collections, 0 gen2 collections, and 0 collections over 10 ms.
-- Code inspection confirmed build 3869583 already ships frontier/gc_freeze/client/service.py (GcFreezeService, which imports gc as _gc, freezes after gen2 collections, and refreezes on charid/solarsystemid session changes). Earlier offline calibration (0.31 M tracked objects, 93 ms gen2 pause) did not boot GcFreezeService. Fix 7 is therefore retired as already shipped.
-
 ## Ghost Protocol ballpark scan oracle (Fix 8a and Fix 8b)
 
 Run on the client's unmodified client_api.client.events.nearby.NearbyWatch.step and LiveGameContext.ball_item / type_info against a stand-in ballpark (90% asteroids, 10 newly appearing objects and 5 removed objects; 100% identical emitted object_added and object_removed events).
@@ -192,15 +185,7 @@ Root cause and offline verification against the identical build 3869583 _geo2.py
 | Leaked 32-byte blocks per call | 4.00 | 0.00 |
 | Projected screen coordinates (50 test points) | Reference | Identical |
 
-Caveat: Fix 10 is confirmed offline against the exact shipped _geo2.pyd binary. Live runtime confirmation during a crowded viewport-projection burst has not yet been captured (a 10 s tracemalloc diff probe in empty open space showed zero Vec3Project calls, consistent with the leak firing only when projecting callouts/overlays/SceneContainer viewports). The proper upstream fix is calling Py_DECREF on all 6 PySequence_GetItem references in _geo2.pyd.
-
-## Ghost Protocol LiveGameContext.modules frame cache (Fix 11, tested and retired)
-
-Tested live on Stillness (60 s non-blocking py-spy at 100 Hz before vs after applying a 15 ms per-creation cache on LiveGameContext.modules(), cleared on _issue, while parked with normal external polling) and retired for lack of measured live gain:
-
-- Before (867 samples): LiveGameContext.modules() = 27 / 867 (3.11%; 22/27 from HealthWatch.step in combat.py), get_live_state = 15 / 867 (1.73%).
-- After (842 samples, verified active): LiveGameContext.modules() = 33 / 842 (3.92%), get_live_state = 9 / 842 (1.07%, within small-sample noise).
-- Reason retired: 81.5% of live modules() samples came from HealthWatch.step firing on its periodic timer (~500 ms+ apart, well outside a 15 ms TTL), and all of modules() accounts for only ~3% of Python samples. Removed from patches and runtime manifest.
+Caveat: Fix 10 is confirmed offline against the exact shipped _geo2.pyd binary. Live runtime confirmation during a crowded viewport-projection burst has not yet been captured (a 10 s tracemalloc diff probe in empty open space showed zero Vec3Project calls, consistent with the leak firing only when projecting callouts/overlays/SceneContainer viewports). The proper upstream fix is calling Py_DECREF on all 6 PySequence_GetItem references in _geo2.pyd (Vec3Project, Vec3ProjectArray, Multiply) and on the temporary PyUnicode_FromString name in tp_getattr (0x180012a40) and tp_setattr (0x180012b70).
 
 ## Live Stillness baseline context (2026-12-20 and 2026-12-21, build 3869583)
 
@@ -239,3 +224,8 @@ Caveats discovered during testing (actionable before upstream merge):
 2. Icon view UpdateItem TypeError: in icon/grid view, the shipped _InvContBase.UpdateItem branch raised a TypeError iterating rowNode.internalNodes, causing the overlay's exception handler to fall back to self.Refresh(). Inspecting and fixing that loop in icon view would extend the speedup from details/list view to icon/grid view as well.
 3. Pure-move server invariant for Fix 2: confirm server-side that an item change carrying only ixLocationID and/or ixFlag never alters neoType properties or continuous quantity.
 4. Synthetic test artifact checked and excluded: invCache.OnItemChange calls logmodule.LogTraceback('invCache processing a ixQuantity change') when const.ixQuantity appears in change. Normal stack-size updates use const.ixStackSize, so that traceback is an intentional legacy deprecation check rather than a mining-tick defect.
+
+## Checked and ruled out
+
+- CPython gc.freeze() at startup: already shipped live in build 3869583 via frontier/gc_freeze/client/service.py (GcFreezeService); a 20 s read-only live gc.callbacks probe measured 540,494 frozen objects, 5 gen0 collections totaling 2.3 ms (max 0.7 ms), and 0 gen1/gen2 pauses.
+- 15 ms per-creation cache on LiveGameContext.modules(): tested live in a 60 s non-blocking py-spy A/B and dropped for no measured gain (modules() 3.11% -> 3.92%, get_live_state 1.73% -> 1.07% within small-sample noise; 81.5% comes from periodic HealthWatch.step ~500 ms+ apart and all of modules() is ~3% of Python samples).

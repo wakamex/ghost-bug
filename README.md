@@ -4,9 +4,9 @@ Client-side Python fix proposals and benchmarks for Cycle 8 inventory lag in EVE
 
 This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase.
 
-## Impact across all active fixes (Fixes 1 to 6, 8 to 10; Fix 7 retired)
+## Impact across all nine fixes
 
-Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using offline runtime overlays without modifying installed files, plus a live Stillness A/B confirmation for Fixes 1, 4, 6, 8a, and 9). Fixes 1 to 6, 9, and 10 affect all players; Fix 8 affects clients with Ghost Protocol (external programs) enabled. Fix 7 (gc.freeze) was retired after live gc.callbacks inspection confirmed CCP already ships frontier.gc_freeze.client.service (540,494 frozen objects observed live).
+Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using offline runtime overlays without modifying installed files, plus a live Stillness A/B confirmation for Fixes 1, 4, 6, 8a, and 9). Eight fixes affect all players; Fix 8 affects clients with Ghost Protocol (external programs) enabled.
 
 | Fix | Trigger | What changes for the player | Measured gain |
 | --- | --- | --- | --- |
@@ -16,12 +16,11 @@ Each fix below was measured independently against unmodified EVE Frontier build 
 | 4. Share cargo view scan | Item change on multi-container ship | Cuts 5 duplicate full-ship container scans down to 1 | -77% scan time at 30 containers |
 | 5. Parallel container open | Cold Inventory open on multi-container ship | Collapses 4N + 3 serial server calls into ~7 round trips | 12.53 -> 0.73 s at 30 containers (17.2x) |
 | 6. Keep material descriptions | Stack change with Digital Chemistry open | Stops re-evaluating every stack's traits across all 263 recipes | 545 -> 87 ms native / 380 -> 64 ms Wine (-84%) |
-| 7. Freeze startup objects (retired) | Already shipped by CCP | Live client already runs frontier.gc_freeze.client.service (540,494 frozen objects, 0 gen1/gen2 pauses in 20 s) | Retired (no patch needed) |
 | 8. Incremental NearbyWatch + TypeInfo cache (Ghost Protocol) | Every 0.5 s NearbyWatch / list_nearby scan | Diffs ballpark.balls IDs instead of IterBallIdsByDistance + 6 evetypes lookups per asteroid | 102.6 -> 0.36 ms at 3,000 balls (282x, native Windows) |
 | 9. Guard NaN / backward-dt springs | Poisoned HUD SpringDampedValue (e.g. AttitudeAxis) | Stops permanent per-frame exception + Sentry serialization loop | Live Stillness: 17.0 -> 24.8 FPS (+46%), p99 161 -> 81 ms, >100 ms stalls 27 -> 1 |
-| 10. Release viewport refs in geo2.Vec3Project | Projected 3D HUD/callout/camera points (every frame) | Eliminates 10+ GiB / 300 M-object native refcount memory leak | 4.00 -> 0.00 leaked 32-byte blocks per call (-100%) |
+| 10. Release leaked _geo2.pyd refs (Vec3Project + 4 siblings) | Projected 3D HUD/callout/camera points (every frame) | Eliminates 10+ GiB / 300 M-object native refcount memory leak | 4.00 -> 0.00 leaked 32-byte blocks per call (-100%) |
 
-Not covered by these fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details (including tested candidates retired after live verification).
+Not covered by these fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details.
 
 ## Measured details
 
@@ -77,10 +76,6 @@ Measured natively on Windows against the client's real NearbyWatch.step and Live
 | 3,000 | 102.58 ms | 16.20 ms | 0.364 ms | 282x (-99.6%) |
 
 Live py-spy on Stillness confirmed why the incremental diff matters: caching type_info alone cut type_info from 0.48% to 0.21% while total NearbyWatch remained ~5.5% to 6.4% because IterBallIdsByDistance, GetBall, GetCrData, and ball_item still ran on all 2,000+ balls every 0.5 s. Diffing ballpark.balls keys and caching confirmed asteroid/non-interactable ball IDs skips all of those calls on steady ticks and computes distances only for newly added objects.
-
-### Long-session CPython 3.12 gen2 GC pause (Fix 7, retired)
-
-Retired after live Stillness gc.callbacks verification: CCP already ships frontier/gc_freeze/client/service.py (GcFreezeService, which imports gc as _gc, freezes objects after gen2 collections, and runs unfreeze/collect/freeze on charid/solarsystemid session changes). A 20-second live gc.callbacks probe on Stillness observed 540,494 frozen objects, only 5 gen0 collections totaling 2.3 ms (max 0.7 ms), and 0 gen1/gen2 collections. Earlier offline calibration missed GcFreezeService because the headless harness does not start that service.
 
 ### Live Stillness client A/B verification (Fixes 1, 4, 6, 8, and 9 applied live in memory)
 
@@ -158,10 +153,6 @@ Current behavior: both handlers clear self._candidates (every reachable stack's 
 
 Change: keep self._candidates across changes and evict only item.itemID on OnItemChanged and each ID in item_ids on OnVariantDetailsChanged (clearing all only when item_ids is None). Remaining follow-up after Fix 6: slot_quantities across all 263 recipes still accounts for ~79 ms at 300 stacks natively (~0.26 ms/stack/change). Filtering by changed stack type only skips roughly half of recipes (139 of 263 have an open input slot or match the type, cutting Wine remainder 54.0 -> 34.7 ms at 300 stacks), so a larger cut would need incremental per-recipe totals or computing only visible entries.
 
-### Fix 7: Retired (gc.freeze() is already shipped live)
-
-Live gc.callbacks inspection confirmed build 3869583 already runs frontier/gc_freeze/client/service.py (GcFreezeService, 540,494 frozen objects observed live, 0 gen1/gen2 collections over 20 s). No upstream change is needed here.
-
 ### Fix 8: Incremental NearbyWatch ball-ID diff and static TypeInfo cache (Ghost Protocol)
 
 Where: client_api/client/game_context.py (LiveGameContext.type_info) and client_api/client/events/nearby.py (NearbyWatch.step).
@@ -192,7 +183,7 @@ Runtime workaround (patches/inventory_fixes.py and runtime/apply_fixes.py): wrap
 
 - patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 6 and 8 to 10, including off-screen label refresh (Fix 1), mutation-safe list copies (Fix 4), bounded parallel container prefetch (Fix 5), targeted Digital Chemistry description eviction (Fix 6), incremental NearbyWatch diff + static TypeInfo memoization (Fix 8), SpringDampedState numeric/NaN guards (Fix 9), and CachedViewportProject workaround (Fix 10).
 - tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all reference helpers, fallback paths, cache invalidation, partial failures, concurrency batching, and NaN/backward-dt spring guards.
-- TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle (Fixes 4 and 5), Digital Chemistry oracle (Fix 6), GC calibration (Fix 7), Ghost Protocol NearbyWatch oracle (Fix 8), SpringDampedValue NaN oracle + live py-spy profile (Fix 9), and live Stillness DXGI/xperf context.
+- TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle (Fixes 4 and 5), Digital Chemistry oracle (Fix 6), Ghost Protocol NearbyWatch oracle (Fix 8), SpringDampedValue NaN oracle + live py-spy profile (Fix 9), _geo2.pyd refcount verification (Fix 10), and live Stillness DXGI/xperf context.
 
 ## Running local tests
 

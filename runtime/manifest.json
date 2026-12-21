@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "release_tag": "v0.1.1",
+  "release_tag": "v0.2.0",
   "target_build": 3869583,
   "code_ccp_sha256": "6181e3ebe5518bd5c088432528fb9edf4b90fc7210713224e8a785545c1fb720",
   "kill_switch": false,
   "kill_switch_reason": null,
   "overlay_script_url": "apply_fixes.py",
-  "overlay_script_sha256": "41a9f32a0e83ae2e7398a27442d65c7b0ffb98d31b55fecb3d5fe2c917675273",
+  "overlay_script_sha256": "c6ea5f1304cebf84bc0b2fafc075ddd3cf5309abb60f9c7d859009409e14800d",
   "fixes": [
     {
       "id": "fix1_container_inplace",
@@ -61,15 +61,6 @@
       "summary": "Evict only the changed item IDs from self._candidates instead of clearing and re-describing every reachable stack across 263 recipes.",
       "revertable": true,
       "disabled": false
-    },
-    {
-      "id": "fix7_gc_freeze",
-      "title": "Retired (already shipped by CCP via frontier.gc_freeze.client.service)",
-      "target_symbol": "gc.freeze()",
-      "impact": "Retired: live Stillness already runs GcFreezeService (540,494 frozen objects, 0 gen1/gen2 pauses in 20 s)",
-      "summary": "Retained as disabled for compatibility after live gc.callbacks inspection confirmed CCP already ships frontier/gc_freeze/client/service.py.",
-      "revertable": true,
-      "disabled": true
     },
     {
       "id": "fix8_nearby_type_cache",

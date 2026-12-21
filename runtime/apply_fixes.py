@@ -298,17 +298,6 @@ def _apply_fix6_dchem_keep_descriptions():
     return undo
 
 
-def _apply_fix7_gc_freeze():
-    # Freeze current generations immediately without triggering a full gen2 gc.collect(),
-    # which would fault paged-out memory back in on long-running sessions.
-    gc.freeze()
-
-    def undo():
-        gc.unfreeze()
-
-    return undo
-
-
 def _apply_fix8_nearby_type_cache():
     from client_api.client.game_context import LiveGameContext
 
@@ -549,7 +538,6 @@ FIX_APPLIERS = {
     "fix4_shared_cargo_view": _apply_fix4_shared_cargo_view,
     "fix5_parallel_cargo_prefetch": _apply_fix5_parallel_cargo_prefetch,
     "fix6_dchem_keep_descriptions": _apply_fix6_dchem_keep_descriptions,
-    "fix7_gc_freeze": _apply_fix7_gc_freeze,
     "fix8_nearby_type_cache": _apply_fix8_nearby_type_cache,
     "fix9_spring_finite_guard": _apply_fix9_spring_finite_guard,
     "fix10_vec3project_viewport_cache": _apply_fix10_vec3project_viewport_cache,
