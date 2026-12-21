@@ -1,26 +1,29 @@
 # ghost-bug
 
-Client-side Python fix proposals and benchmarks for Cycle 8 inventory lag in EVE Frontier (Stillness build 3869583).
+Client-side Python fix proposals, live Stillness A/B verifications, and profiling reports for Cycle 8 performance bottlenecks in EVE Frontier (verified on Stillness builds 3869583 and 3871971 / Sigils 0.8.3.0).
 
 This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase. Live in-memory A/B verification used our separate Fenris-only QA loader at https://github.com/wakamex/ghost-patcher (do not run on live servers unless you work for Fenris; modifying a running client violates the EULA).
 
 ## Impact across all nine fixes
 
-Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using offline runtime overlays without modifying installed files, plus a live Stillness A/B confirmation for Fixes 1, 4, 6, 8a, and 9). Eight fixes affect all players; Fix 8 affects clients with Ghost Protocol (external programs) enabled.
+Each fix below was measured independently against unmodified EVE Frontier builds 3869583 and 3871971 (offline runtime overlays without modifying installed files, plus live Stillness A/B and A-B-A-B verifications on Fixes 1, 2, 4, 6, 8, 9, and 10, and full 9-fix live apply/revert certification on build 3871971). Eight fixes affect all players; Fix 8 affects clients with Ghost Protocol (external programs) enabled.
 
 | Fix | Trigger | What changes for the player | Measured gain |
 | --- | --- | --- | --- |
 | 1. In-place row update | Stack change with Inventory open | Removes 0.1 to 0.2 s UI freeze (~5 to 10 dropped 60 Hz frames) per tick | 189 -> 16.9 ms at 300 stacks (DX11 4K) |
 | 2. Skip pure-move refetch | Moving a stack between containers | Stops pure moves from firing variant RPCs and Fix 1/6 rebuilds | -100% pure-move refetches |
 | 3. Cache variant densities | Network-inventory reload | Stops re-fetching immutable material densities every reload | -90% RPCs on repeat reloads |
-| 4. Share cargo view scan | Item change on multi-container ship | Cuts 5 duplicate full-ship container scans down to 1 | -77% scan time at 30 containers |
+| 4. Share cargo view scan | Item change on multi-container ship | Cuts 5 duplicate full-ship container scans down to 1 | -77% scan time at 30 containers; live A-B-A-B: cargo-view slow frames 2 -> 0 -> 3 -> 0 |
 | 5. Parallel container open | Cold Inventory open on multi-container ship | Collapses 4N + 3 serial server calls into ~7 round trips | 12.53 -> 0.73 s at 30 containers (17.2x) |
-| 6. Keep material descriptions | Stack change with Digital Chemistry open | Stops re-evaluating every stack's traits across all 263 recipes | 545 -> 87 ms native / 380 -> 64 ms Wine (-84%) |
-| 8. Incremental NearbyWatch + TypeInfo cache (Ghost Protocol) | Every 0.5 s NearbyWatch / list_nearby scan | Diffs ballpark.balls IDs instead of IterBallIdsByDistance + 6 evetypes lookups per asteroid | 102.6 -> 0.36 ms at 3,000 balls (282x, native Windows) |
+| 6. Keep material descriptions | Stack change with Digital Chemistry open | Stops re-evaluating every stack's traits across all 263 recipes | 545 -> 87 ms offline (-84%); live 3871971 A-B-A-B (116 stacks): p99 163.5 -> 83.4 -> 91.9 -> 61.0 ms (-43%), rangecheck -61% |
+| 8. Incremental NearbyWatch + TypeInfo cache (Ghost Protocol) | Every 0.5 s NearbyWatch / list_nearby scan | Diffs ballpark.balls IDs instead of IterBallIdsByDistance + 6 evetypes lookups per asteroid | 102.6 -> 0.36 ms at 3,000 balls (282x, native Windows); 9.5x-11.3x enriched on live field arrival |
 | 9. Guard NaN / backward-dt springs | Poisoned HUD SpringDampedValue (e.g. AttitudeAxis) | Stops permanent per-frame exception + Sentry serialization loop | Live Stillness: 17.0 -> 24.8 FPS (+46%), p99 161 -> 81 ms, >100 ms stalls 27 -> 1 |
-| 10. Release leaked _geo2.pyd refs (Vec3Project + 4 siblings) | Projected 3D HUD/callout/camera points (every frame) | Eliminates 10+ GiB / 300 M-object native refcount memory leak | 4.00 -> 0.00 leaked 32-byte blocks per call (-100%) |
+| 10. Release leaked _geo2.pyd refs (Vec3Project + 4 siblings) | Projected 3D HUD/callout/camera points (every frame) | Eliminates 10+ GiB / 300 M-object native refcount memory leak | 4.00 -> 0.00 blocks/call offline; live 3871971 Assembly A/B: +78 leaked blocks/10 s -> 0 |
 
-Not covered by these fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details, and https://ghost.waka.mx/reference/bugs/ for the broader list of live-verified Ghost Protocol API bugs and workarounds.
+Additional build 3871971 (Sigils 0.8.3.0) live profiling findings documented in TESTING.md (not yet patched here):
+- Field-arrival 60 -> 6-11 FPS collapse and 50+ s stutter (even with raytracing off): 7.28 s of pure-Python 3D value noise on the main thread in compositeasteroid_scheduler.py / compositeasteroid_noise.py (BuildScheduler._build_worker, 196/274 slow frames), 2.27 s in the new 0.8.3.0 displacement_shield/client/cover_shell.py (CoverShell._build_shell -> HullSurface.centres / compose / _nearness, 94.8% in >= 60 ms stalls), 2.75 s in decor_space_object.py (_HullFiller._run), 897 ms in SpaceMgr.DoBallsAdded_ (BuildFromDNA), plus native main-thread TriGeometryRes::CreateMeshesFromCMFFile (+417 ms, 163 ms max frame), first-draw asteroid.fx/structure.fx pipeline submission (+364 ms), and Ballpark::Evolve collision responses (+352 ms).
+- Native telemetry use-after-free crash in _scheduler.pyd!Tasklet_dealloc + blue.pyd Tracy tp_free hook (0x1801cb5b0), and a 3-string PyUnicode refcount leak in blue.pyd (0x180270390).
+- Separate server/engine issues not covered by these fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details, and https://ghost.waka.mx/reference/bugs/ for the broader list of live-verified Ghost Protocol API bugs and workarounds.
 
 ## Measured details
 

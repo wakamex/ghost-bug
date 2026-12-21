@@ -100,6 +100,23 @@ Once container caches are warm, each item change still causes four separate list
 
 Note: Fix 4 must return shallow copies or frozen tuples of `(containers, items)` so no consumer can mutate a shared cached list. Eight additional modules also walk creation_cargo_view, creation_cargo_items, or ShipCargo.GetCapacity (including frontier.digitalchemistry.client.controller, which listens to OnVariantDetailsChanged); any that go through creation_cargo_view benefit automatically.
 
+### Live Stillness cargo-churn A-B-A-B (Fixes 1, 2, 4, and 6)
+
+Verified live on Stillness build 3869583 via https://github.com/wakamex/ghost-patcher using an external read-only long-frame recorder (DXGI Present ETW + Windows Performance Toolkit kernel CPU/fault stacks + 200 Hz non-blocking py-spy chrometrace). The client ran in the foreground with 3D rendering active (render-off disabled, 0.0 ms frame-cap sleep across all windows), All Cargo open in icon view, host RAM load steady at 75% (3.88 to 3.95 / 15.91 GB available), and a continuous loop of 50 alternating 10 s craft-and-collect jobs driving real item-change events. After a discarded 60 s warm-up under the same workload to clear cold module paging and first-call caches, four alternating 30 s windows ran back-to-back (unpatched U1 -> patched P1 -> reverted U2 -> patched P2 -> reverted, verified active: []):
+
+| Window (30 s, foreground, 3D on) | State | FPS | p50 / p95 / p99 / max (ms) | Frames >= 60 ms | Slow frames hitting creation_cargo_view / InvContCapacityGauge |
+| --- | --- | --- | --- | --- | --- |
+| U1 | Unpatched | 59.02 | 16.07 / 27.14 / 38.11 / 211.73 | 5 | 2 (99.3 ms, 118.1 ms; 20.4 to 28.0 ms in creation_cargo_view) |
+| P1 | Fixes 1, 2, 4, 6 | 58.71 | 16.20 / 26.29 / 35.92 / 215.17 | 9 | 0 |
+| U2 | Unpatched (reverted) | 56.61 | 16.05 / 29.17 / 54.86 / 403.30 | 14 | 3 (86.9 ms, 111.8 ms, 121.0 ms; 22.7 to 31.7 ms in creation_cargo_view) |
+| P2 | Fixes 1, 2, 4, 6 | 59.56 | 16.23 / 24.95 / 33.66 / 139.48 | 3 | 0 |
+
+Notes and caveats on the live A-B-A-B:
+
+- Reversal: slow frames attributed to creation_cargo_view / InvContCapacityGauge went 2 -> 0 -> 3 -> 0 across U1 -> P1 -> U2 -> P2 (zero cargo-view stacks in either patched window; pooled across all four windows, InvContCapacityGauge._ResetGauges showed 62.6x enrichment in >= 60 ms frames and piece_from_item showed 41.4x, exclusively in the unpatched windows).
+- Scope caveat: this is one four-window A-B-A-B sequence on one live session, and U2's higher p99/max (54.86 / 403.30 ms) also carried two unrelated first-use static-data cold-load hard faults (recipeFacilitiesLoader.pyd 113.5 ms and _carbonssl.pyd 295.4 ms).
+- Parked closed-window comparison (210 s, 12,665 frames, same session and foreground 3D-on settings with Inventory closed and no crafting): 59.99 FPS, p50 16.13 ms, p95 26.45 ms, p99 36.44 ms, max 75.11 ms, only 3 frames >= 60 ms (0.02%, 0.85/min vs 15.5/min during cargo churn).
+
 ## Digital Chemistry controller oracle results (Fix 6)
 
 Run against the client's real 263 recipes, catalogs, describe_rows, and slot_quantities across 36, 150, and 300 stacks spread over the 132 neoType input materials with random stats inside natural bounds. After modifying one stack's quantity, shipped (clearing all of self._candidates) and Fix 6 (evicting only the changed itemID) produced identical availability across all 263 recipes (and availability changed with the quantity move, confirming non-vacuous parity).
@@ -116,6 +133,19 @@ Notes on Fix 6:
 
 - Double-fire interaction: a single quantity change fires OnItemChanged immediately and then OnVariantDetailsChanged once the mark_stale refetch returns. The controller's 0.2 s debounce merges them only if the refetch finishes within 0.2 s; under live server latency (> 0.2 s), the full pass runs twice. Fix 2 removes the second trigger on pure moves.
 - Remaining cost (~79 ms at 300 stacks natively, 7.6 ms at 36 stacks, ~0.26 ms/stack/change): slot_quantities still evaluates all 263 recipes on every change. Testing type-filtered recomputation showed 139 of 263 recipes have an open input slot (any type) or match the changed type, cutting the Wine remainder by only about a third (36 stacks 7.8 -> 4.4 ms, 300 stacks 54.0 -> 34.7 ms); a larger reduction would require incremental per-recipe totals or evaluating only visible recipe entries.
+
+### Live Stillness Fix 6 Digital Chemistry A-B-A-B (build 3871971)
+
+Verified live on Stillness build 3871971 (Sigils 0.8.3.0) with Fix 6 applied in isolation (fix6_dchem_keep_descriptions alone, one causal factor) via https://github.com/wakamex/ghost-patcher. The client ran in the foreground with 3D rendering active (render-off disabled, 0.0 ms frame-cap sleep), Digital Chemistry open over 116 cargo stacks, host RAM load steady at 85%, and a continuous loop of alternating 10 s craft-and-collect jobs. Four alternating 25 s windows ran back-to-back (U1 -> P1 -> U2 -> P2 -> reverted, verified active: []; all nine fixes also passed live apply in 107 ms and clean revert on build 3871971):
+
+| Window (25 s, 116 stacks, 3D on) | State | FPS | p99 / max (ms) | Frames >= 60 ms | Digital Chemistry / describe / rangecheck CPU (ms) | creation_cargo_view control (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| U1 | Unpatched | 49.75 | 163.51 / 387.32 | 28 | 3,886.4 / 2,850.3 / 2,493.5 | 566.6 |
+| P1 | Fix 6 alone | 53.86 | 83.36 / 235.97 | 21 | 2,263.1 / 1,337.0 / 934.9 | 517.5 |
+| U2 | Unpatched (reverted) | 52.12 | 91.86 / 266.84 | 21 | 2,729.1 / 1,990.7 / 1,769.8 | 579.8 |
+| P2 | Fix 6 alone | 55.47 | 61.00 / 232.73 | 15 | 1,540.6 / 945.3 / 746.1 | 518.6 |
+
+Every metric reversed cleanly on revert (P1 -> U2) and improved again on re-apply (U2 -> P2): pooled FPS rose +7.4% (50.94 -> 54.67), pooled p99 fell -43.4% (127.7 -> 72.2 ms), pooled max fell -28.3% (327.1 -> 234.4 ms), >= 60 ms frames fell -26.5% (49 -> 36), describe CPU fell -52.9%, and rangecheck CPU fell -60.6%, while the untouched negative-control creation_cargo_view stayed flat at 518 to 580 ms across all four windows.
 
 ## Ghost Protocol ballpark scan oracle (Fix 8a and Fix 8b)
 
@@ -185,7 +215,12 @@ Root cause and offline verification against the identical build 3869583 _geo2.py
 | Leaked 32-byte blocks per call | 4.00 | 0.00 |
 | Projected screen coordinates (50 test points) | Reference | Identical |
 
-Caveat: Fix 10 is confirmed offline against the exact shipped _geo2.pyd binary. Live runtime confirmation during a crowded viewport-projection burst has not yet been captured (a 10 s tracemalloc diff probe in empty open space showed zero Vec3Project calls, consistent with the leak firing only when projecting callouts/overlays/SceneContainer viewports). The proper upstream fix is calling Py_DECREF on all 6 PySequence_GetItem references in _geo2.pyd (Vec3Project, Vec3ProjectArray, Multiply) and on the temporary PyUnicode_FromString name in tp_getattr (0x180012a40) and tp_setattr (0x180012b70).
+Live Stillness build 3871971 A/B verification (10 s read-only tracemalloc snapshot diff with Assembly open in the foreground and 3D rendering active, before and after applying Fix 10 alone via https://github.com/wakamex/ghost-patcher, then reverting to active: []):
+
+- Unpatched (10 s): +78 leaked blocks (+2,224 bytes) directly under frontier/callout/client/projection.py <- frontier/creation/client/scene/screen_marks.py:593/608/573 (+44 blocks / +1,408 B at projection.py:33, +17 blocks / +408 B at projection.py:29, +17 blocks / +408 B at projection.py:28).
+- With Fix 10 applied alone (10 s): 0 leaked blocks (0 hits for projection.py or screen_marks.py anywhere in the top growing traces).
+
+The proper upstream fix is calling Py_DECREF on all 6 PySequence_GetItem references in _geo2.pyd (Vec3Project, Vec3ProjectArray, Multiply) and on the temporary PyUnicode_FromString name in tp_getattr (0x180012a40) and tp_setattr (0x180012b70).
 
 ## Live Stillness baseline context (2026-12-20 and 2026-12-21, build 3869583)
 
@@ -225,7 +260,22 @@ Caveats discovered during testing (actionable before upstream merge):
 3. Pure-move server invariant for Fix 2: confirm server-side that an item change carrying only ixLocationID and/or ixFlag never alters neoType properties or continuous quantity.
 4. Synthetic test artifact checked and excluded: invCache.OnItemChange calls logmodule.LogTraceback('invCache processing a ixQuantity change') when const.ixQuantity appears in change. Normal stack-size updates use const.ixStackSize, so that traceback is an intentional legacy deprecation check rather than a mining-tick defect.
 
+## Live Stillness field-arrival collapse breakdown (build 3871971 / Sigils 0.8.3.0)
+
+Two live foreground 3D-on arrivals into a populated asteroid/structure field with six parked shielded ships on build 3871971 (1024 x 700 windowed, raytracing disabled in client settings) isolated the exact native and Python causes of the 60 -> 6-11 FPS collapse and 50+ s post-arrival stutter:
+
+1. 50 s C++ Tracy capture + DXGI Present CSV (6 s collapse vs 6 s calm pre-arrival): frame rate dropped from 60.0 FPS calm to 7.2 FPS (max 528.9 ms inside Tracy; 6.2 FPS and 926.9 ms right after). Main-thread deltas over the 6 s collapse: Python tasklets +2,040 ms (3,653 vs 1,613 ms), synchronous TriGeometryRes::CreateMeshesFromCMFFile inside BlueResMan::Update +417 ms (163 ms worst single frame), first-draw asteroid.fx (189 ms) and structure.fx (175 ms) pipeline submission (~130 ms single submits), and Ballpark::Evolve +352 ms (CalculateIterativeCollisionResponses 218 vs 1 ms). Worker threads also spent ~300 ms per cached resource file in RemoteFileCache VerifyChecksum. Zero raytracing zones appeared (confirming RT was off).
+2. 120 s read-only external long-frame capture (DXGI Present + kernel profile + 200 Hz non-blocking py-spy, 4,971 frames, 274 slow frames >= 60 ms, max 1,917.67 ms): 58-60 FPS calm for 70 s -> 10.9 FPS on arrival -> sustained 12.7 to 19.0 FPS for 50 s post-arrival. Python attribution across the 274 slow frames:
+   - BuildScheduler._build_worker (compositeasteroid_scheduler.py -> compositeasteroid_noise.py value_noise_triple / fbm3_triple, compositeasteroid_prefix.py _fracture_warp / _shocked_field, compositeasteroid_shape.py shape_field): 7,280 ms total (3,459 ms in slow frames, 196/274 slow frames = 71.5%, 6.56x enrichment), sustaining the 12 to 19 FPS drag for 50+ s after arrival.
+   - CoverShell._build_shell (displacement_shield/client/cover_shell.py -> hull_surface.py HullSurface.centres, cover_field.py compose / _Frame.to_model / _nearness, newly added in 0.8.3.0 / build 3871971): 2,266 ms total, with 94.8% (2,147 ms) inside >= 60 ms stalls (71/274 slow frames, 15.52x overall and 18.14x = 100% slow-frame rate on individual sub-stacks).
+   - _HullFiller._run (decor_space_object.py -> _add_hull): 2,745 ms total (1,000 ms in slow frames, 91/274 slow frames, 5.05x).
+   - SceneManager._UpdateActiveCamera / Michelle.TickBallparkIfDue (Park.StoreState, Park.SynchroniseToSimulationTime): 5,268 ms in slow frames (225/274 slow frames).
+   - SpaceMgr.DoBallsAdded_ (SpaceObjectFactoryWrapper.BuildFromDNA): 897 ms (34/34 = 100% in slow frames, 18.14x).
+   - BracketFilter._notify_tasklet: 355 ms (23/23 = 100% in slow frames, 18.14x).
+   - NearbyWatch.step (Fix 8b target, balls_by_distance -> IterBallIdsByDistance -> GetBall): 551.6 ms in slow frames (9.52x to 11.34x enrichment).
+
 ## Checked and ruled out
 
-- CPython gc.freeze() at startup: already shipped live in build 3869583 via frontier/gc_freeze/client/service.py (GcFreezeService); a 20 s read-only live gc.callbacks probe measured 540,494 frozen objects, 5 gen0 collections totaling 2.3 ms (max 0.7 ms), and 0 gen1/gen2 pauses.
+- CPython gc.freeze() at startup: already shipped live in build 3869583 via frontier/gc_freeze/client/service.py (GcFreezeService); 20 s read-only live gc.callbacks probes measured 540,494 to 556,247 frozen objects, 4 to 5 collections totaling 2.0 to 2.3 ms (max 1.2 ms), and 0 gen2 pauses (both unfocused and with 3D rendering active in the foreground).
 - 15 ms per-creation cache on LiveGameContext.modules(): tested live in a 60 s non-blocking py-spy A/B and dropped for no measured gain (modules() 3.11% -> 3.92%, get_live_state 1.73% -> 1.07% within small-sample noise; 81.5% comes from periodic HealthWatch.step ~500 ms+ apart and all of modules() is ~3% of Python samples).
+- 30 Hz fuel poll (FuelTank.update / FuelSvc._poll_loop): measured across a 210 s (12,665-frame) foreground 3D-on parked capture plus the 7,372-frame cargo-churn A-B-A-B; uses ~1.1% of steady-state wall time and is not over-represented in slow frames above uniform duration scaling (0/3 >= 60 ms parked frames, 2.47x in ~2.5x longer parked p99 frames, 3.60x in ~6x longer churn frames), so dropped as a stall-fix target.
