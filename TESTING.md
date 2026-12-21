@@ -1,6 +1,6 @@
 # Testing Methodology and Verification Results
 
-This document records how the three inventory fixes in patches/inventory_fixes.py were tested against EVE Frontier build 3869583, the exact numbers measured at each tier, what was real versus stubbed, and every caveat found during verification.
+This document records how the ten client fixes in patches/inventory_fixes.py and runtime/apply_fixes.py were tested against EVE Frontier build 3869583, the exact numbers measured at each tier, what was real versus stubbed, and every caveat found during verification.
 
 ## Test architecture
 
@@ -125,15 +125,19 @@ Measured in the client's own Python 3.12.16 interpreter (Wine):
 - Offline client startup baseline (after booting services and UI, before logging into space): 0.31 M tracked objects, 93 ms full gen2 collection.
 - Synthetic small-object scaling: 1 M tracked objects = 88 ms, 3 M = 279 ms, 6 M = 371 ms (60 to 90 ms per million small objects; real client objects cost more to traverse); ~0 ms after gc.freeze().
 
-## Ghost Protocol ballpark scan oracle (Fix 8)
+## Ghost Protocol ballpark scan oracle (Fix 8a and Fix 8b)
 
-Run on the client's unmodified client_api.client.events.nearby.NearbyWatch.step and LiveGameContext.ball_item / type_info against a stand-in ballpark (90% asteroids, 10 newly appearing objects; identical emitted events, Wine):
+Run on the client's unmodified client_api.client.events.nearby.NearbyWatch.step and LiveGameContext.ball_item / type_info against a stand-in ballpark (90% asteroids, 10 newly appearing objects and 5 removed objects; 100% identical emitted object_added and object_removed events).
 
-| Balls in ballpark | Shipped (Wine) | With Fix 8 (Wine) | Reduction |
-| --- | --- | --- | --- |
-| 100 | 3.0 ms | 0.5 ms | 6.0x (-83%) |
-| 1,000 | 30.0 ms | 4.5 ms | 6.7x (-85%) |
-| 3,000 | 89.0 ms | 14.0 ms | 6.4x (-84%) |
+Fix 8a caches static TypeInfo per type_id on LiveGameContext.type_info. Fix 8b additionally diffs ballpark.balls keys incrementally inside NearbyWatch.step and tracks confirmed asteroid/non-interactable ball IDs (never caching None from GetInvItem or GetCrData so late-arriving objects are never suppressed):
+
+| Balls in ballpark | Shipped (native Win) | Fix 8a type_info cache (native Win) | Fix 8b incremental diff (native Win) | Speedup vs shipped |
+| --- | --- | --- | --- | --- |
+| 100 | 3.25 ms | 0.51 ms | 0.020 ms | 164x (-99.4%) |
+| 1,000 | 32.78 ms | 5.26 ms | 0.121 ms | 272x (-99.6%) |
+| 3,000 | 102.58 ms | 16.20 ms | 0.364 ms | 282x (-99.6%) |
+
+Wine cross-check for Fix 8a: 3.0 -> 0.5 ms (100 balls), 30.0 -> 4.5 ms (1,000 balls), 89.0 -> 14.0 ms (3,000 balls).
 
 Live Stillness closed-window confirmation (20 s read-only DXGI Present CSV, 479 frames, all UI windows closed):
 
@@ -151,7 +155,45 @@ Offline verification on the client's unmodified graviton.spring_damped_value.Spr
 | Infinite goal, then finite goal 0.2 | Value NaN, never settles, 600 signals (1/frame forever) | Value 0.2, settles cleanly, 133 signals |
 | Clock stepped backward just under 1/omega | Huge excursion (~1e9 scale), 203 signals before settling | Backward step skipped, settles cleanly, 161 signals |
 
-Caveat: the live log message identified AttitudeAxis._on_value_smoothed_changed as the failing signal handler and py-spy measured the 17.5% main-thread Sentry serialization cost directly, while the exact exception class raised inside needle positioning on NaN was not captured in the sampled frames.
+Live Stillness A/B proof (via ghost-patcher v0.1.1, Fixes 1, 4, 6, 8a, 9 applied in-memory on the running 37+ h Stillness client with all UI windows closed and stationary in shade, then cleanly reverted; one consecutive 60 s non-blocking py-spy + 30 s DXGI Present capture before and after):
+
+| Metric (live Stillness, 30 s DXGI + 60 s py-spy) | Before patch | After patch | Change |
+| --- | --- | --- | --- |
+| Live FPS (DXGI Present) | 17.0 FPS | 24.8 FPS | +45.9% |
+| Frame time mean / p50 / p95 (ms) | 58.97 / 48.85 / 100.21 | 40.30 / 35.58 / 64.81 | -31.7% mean |
+| Frame time p99 / max (ms) | 161.00 / 298.10 | 81.33 / 156.24 | -49.5% p99 |
+| Frames > 50 ms | 238 / 520 (45.8%) | 130 / 760 (17.1%) | -62.7% rate |
+| Frames > 100 ms | 27 / 520 (5.2%) | 1 / 760 (0.13%) | -97.5% rate |
+| Main-thread SpringDamped py-spy share | 19.13% (559 / 2,922) | 1.05% (25 / 2,376) | -94.5% share |
+| Main-thread AttitudeAxis NaN/Sentry share | 14.44% (422 / 2,922) | 0.25% (6 / 2,376) | -98.3% share |
+
+Notes on the live A/B:
+
+- Fix 9's SpringDampedState.update guard alone healed the live poisoned attitude needle; patching AttitudeAxis methods on the class does not reach already-connected widgets because signals.Signal.connect captures plain function objects at connect time.
+- Apply completed in 215 ms total (39 ms on the CPython main thread); revert completed in 38.8 ms with active: [] and zero crashes or disconnects.
+- Caveat: this is a single consecutive A/B pair (before -> after) on one live session; the exact exception class raised inside needle positioning on NaN was not captured in the sampled frames.
+
+## Native _geo2.pyd Vec3Project refcount leak (Fix 10)
+
+Live memory evidence (read-only VirtualQueryEx, QueryWorkingSetEx, and CPython pymalloc pool-header census on the 37+ h Stillness client, zero process pauses):
+
+- Private committed memory reached 19.07 GiB (15.5 GiB paged out; 3.17 GiB private working set).
+- 10.4 GiB (10,401 allocations of exactly 1 MiB) belonged to CPython 3.12 small-object arenas (2,696 arenas were 0% resident in RAM, confirming dead orphans untouched by GC).
+- Pool headers held ~312 million live small objects (98% arena utilization, not fragmentation), of which ~300 million were 32-byte blocks: 51% float and 49% int, overwhelmingly equal counts of int 1024, int 700, float 0.0, and float 1.0, 99% with refcount 1.
+- Scanning all 18.5 GiB of private memory for pointers to 8 sampled leaked objects found zero referrers, proving native refcount loss.
+
+Root cause and offline verification against the identical build 3869583 _geo2.pyd binary:
+
+- geo2.Vec3Project (same pattern in Vec3ProjectArray and Multiply) reads the 6-element viewport sequence via PySequence_GetItem (which returns new references), converts them with PyLong_AsLong / PyFloat_AsDouble, and never calls Py_DECREF on any of the 6 elements.
+- Client callers construct a fresh 6-tuple (vp.x, vp.y, vp.width, vp.height, minZ, maxZ) per projected point. Because 0 is an immortal small integer, x and y do not allocate, while width (1024), height (700), minZ (0.0), and maxZ (1.0) strand 4 orphan 32-byte objects per call.
+
+| Measurement (unmodified _geo2.pyd, 20,000 calls) | As shipped | With Fix 10 (cached viewport tuple, cap 64) |
+| --- | --- | --- |
+| Refcount delta per viewport element [x, y, w, h, minZ, maxZ] | [0, 0, +1, +1, +1, +1] | [0, 0, 0, 0, 0, 0] (new objects) |
+| Leaked 32-byte blocks per call | 4.00 | 0.00 |
+| Projected screen coordinates (50 test points) | Reference | Identical |
+
+Caveat: Fix 10 is confirmed offline against the exact shipped _geo2.pyd binary. Live runtime confirmation during a crowded viewport-projection burst has not yet been captured (a 10 s tracemalloc diff probe in empty open space showed zero Vec3Project calls, consistent with the leak firing only when projecting callouts/overlays/SceneContainer viewports). The proper upstream fix is calling Py_DECREF on all 6 PySequence_GetItem references in _geo2.pyd.
 
 ## Live Stillness baseline context (2026-12-20 and 2026-12-21, build 3869583)
 
