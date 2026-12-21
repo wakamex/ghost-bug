@@ -4,9 +4,9 @@ Client-side Python fix proposals and benchmarks for Cycle 8 inventory lag in EVE
 
 This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase.
 
-## Impact across all six fixes
+## Impact across all eight fixes
 
-Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using offline runtime overlays without modifying installed files).
+Each fix below was measured independently against unmodified EVE Frontier build 3869583 (using offline runtime overlays without modifying installed files). Fixes 1 to 7 affect all players; Fix 8 affects clients with Ghost Protocol (external programs) enabled.
 
 | Fix | Trigger | What changes for the player | Measured gain |
 | --- | --- | --- | --- |
@@ -16,8 +16,10 @@ Each fix below was measured independently against unmodified EVE Frontier build 
 | 4. Share cargo view scan | Item change on multi-container ship | Cuts 5 duplicate full-ship container scans down to 1 | -77% scan time at 30 containers |
 | 5. Parallel container open | Cold Inventory open on multi-container ship | Collapses 4N + 3 serial server calls into ~7 round trips | 12.53 -> 0.73 s at 30 containers (17.2x) |
 | 6. Keep material descriptions | Stack change with Digital Chemistry open | Stops re-evaluating every stack's traits across all 263 recipes | 545 -> 87 ms native / 380 -> 64 ms Wine (-84%) |
+| 7. Freeze startup objects (gc.freeze) | Long sessions (CPython 3.12 gen2 GC) | Removes startup/static objects from full-collection pauses | 93 -> ~0 ms baseline at startup (0.31 M objs) |
+| 8. Cache static TypeInfo (Ghost Protocol) | Every 0.5 s NearbyWatch / list_nearby scan | Stops repeating 6 evetypes lookups per ball before skipping asteroids | 89 -> 14 ms at 3,000 balls (-84%, Wine) |
 
-Not covered by these six fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and separate long-session baseline client CPU saturation (main-thread Python/GC and TBB worker-thread spin even with all windows closed). See TESTING.md for full details.
+Not covered by these eight fixes: live server-side inventory queue lag (20 to 24+ s loot/move delays measured on Stillness) and Intel oneTBB worker-thread idle spin (~330% CPU across 15 worker threads). See TESTING.md for full details.
 
 ## Measured details
 
@@ -61,6 +63,20 @@ Measured against the client's 263 recipes and catalogs (132 neoType input materi
 | 36 | 60.3 ms / 43.6 ms | 10.7 ms / 8.1 ms | 5.6x (-82%) |
 | 150 | 255.0 ms / 180.7 ms | 43.9 ms / 27.1 ms | 5.8x (-83%) |
 | 300 | 545.2 ms / 379.7 ms | 87.4 ms / 64.0 ms | 6.2x (-84%) |
+
+### Ghost Protocol ballpark scan (Fix 8 alone, Wine)
+
+Measured on the client's real NearbyWatch.step and LiveGameContext.ball_item / type_info against a stand-in ballpark (90% asteroids, 10 new objects appearing; identical emitted events):
+
+| Balls in ballpark | Shipped (Wine) | With Fix 8 (Wine) | Reduction |
+| --- | --- | --- | --- |
+| 100 | 3.0 ms | 0.5 ms | 6.0x (-83%) |
+| 1,000 | 30.0 ms | 4.5 ms | 6.7x (-85%) |
+| 3,000 | 89.0 ms | 14.0 ms | 6.4x (-84%) |
+
+### Long-session CPython 3.12 gen2 GC pause (Fix 7)
+
+The client keeps CPython's default GC thresholds (700, 10, 10) and never calls gc.freeze(). Even the offline client right after starting services and UI (before entering space) already holds 0.31 M tracked objects with a 93 ms full gen2 collection (synthetic calibration in the client's Python 3.12.16: 1 M = 88 ms, 3 M = 279 ms, 6 M = 371 ms; ~0 ms after gc.freeze()). Calling gc.freeze() after login and load-heavy transitions removes long-lived startup and static objects from gen2 traversal.
 
 ## Applying the fixes upstream
 
@@ -122,11 +138,27 @@ Current behavior: both handlers clear self._candidates (every reachable stack's 
 
 Change: keep self._candidates across changes and evict only item.itemID on OnItemChanged and each ID in item_ids on OnVariantDetailsChanged (clearing all only when item_ids is None). Remaining follow-up after Fix 6: slot_quantities across all 263 recipes still accounts for ~79 ms at 300 stacks natively (~0.26 ms/stack/change). Filtering by changed stack type only skips roughly half of recipes (139 of 263 have an open input slot or match the type, cutting Wine remainder 54.0 -> 34.7 ms at 300 stacks), so a larger cut would need incremental per-recipe totals or computing only visible entries.
 
+### Fix 7: Call gc.freeze() after startup and load-heavy transitions
+
+Where: client startup after login/service initialization and after major scene transitions (jump, dock).
+
+Current behavior: CPython 3.12 keeps default GC thresholds (700, 10, 10) and never calls gc.freeze(). Startup services and UI already place 0.31 M objects into gen2 (93 ms pause before entering space), and long sessions accumulate millions of tracked objects, producing 0.5 to 1+ s main-thread gen2 stalls observed in live xperf traces.
+
+Change: call gc.collect() followed by gc.freeze() after initial startup/login so static modules, localization tables, and long-lived service objects are excluded from future gen2 walks.
+
+### Fix 8: Cache static TypeInfo per type_id in LiveGameContext.type_info (Ghost Protocol)
+
+Where: client_api/client/game_context.py, method LiveGameContext.type_info (also benefits NearbyWatch.step, list_nearby, list_overview, and command_helpers).
+
+Current behavior: NearbyWatch.step runs every 0.5 s over every ball in the ballpark and calls ball_item plus type_info (six evetypes lookups including localized names) on every ball before discarding asteroids. At 2,000 to 3,000 balls this causes 67 to 89 ms main-thread hitches every 0.5 s (and 120 to 154 ms hitches on list_nearby + list_overview batches).
+
+Change: cache static TypeInfo per type_id for the session (cuts NearbyWatch.step by ~84%: 89 -> 14 ms at 3,000 balls). A small further win is skipping asteroid category balls before calling ball_item.
+
 ## Repository contents
 
-- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 6, including off-screen label refresh (Fix 1), mutation-safe list copies (Fix 4), bounded parallel container prefetch (Fix 5), and targeted Digital Chemistry description eviction (Fix 6).
-- tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all six fixes, fallback paths, cache invalidation, partial failures, and concurrency batching.
-- TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle (Fixes 4 and 5), Digital Chemistry recipe availability oracle (Fix 6), live Stillness DXGI/xperf context, and known caveats.
+- patches/inventory_fixes.py: standalone reference implementations for Fixes 1 to 6 and Fix 8, including off-screen label refresh (Fix 1), mutation-safe list copies (Fix 4), bounded parallel container prefetch (Fix 5), targeted Digital Chemistry description eviction (Fix 6), and static TypeInfo memoization (Fix 8).
+- tests/test_inventory_fixes.py: synthetic standard-library unittest suite covering all reference helpers, fallback paths, cache invalidation, partial failures, and concurrency batching.
+- TESTING.md: full verification tables across Tier 1 (call counts), Tier 2 (native Windows headless UI timing), Tier 3 (DX11 4K GPU-rendered 60 Hz frame times), multi-container cargo oracle (Fixes 4 and 5), Digital Chemistry oracle (Fix 6), GC calibration (Fix 7), Ghost Protocol NearbyWatch oracle (Fix 8), and live Stillness DXGI/xperf context.
 
 ## Running local tests
 

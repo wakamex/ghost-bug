@@ -117,6 +117,29 @@ Notes on Fix 6:
 - Double-fire interaction: a single quantity change fires OnItemChanged immediately and then OnVariantDetailsChanged once the mark_stale refetch returns. The controller's 0.2 s debounce merges them only if the refetch finishes within 0.2 s; under live server latency (> 0.2 s), the full pass runs twice. Fix 2 removes the second trigger on pure moves.
 - Remaining cost (~79 ms at 300 stacks natively, 7.6 ms at 36 stacks, ~0.26 ms/stack/change): slot_quantities still evaluates all 263 recipes on every change. Testing type-filtered recomputation showed 139 of 263 recipes have an open input slot (any type) or match the changed type, cutting the Wine remainder by only about a third (36 stacks 7.8 -> 4.4 ms, 300 stacks 54.0 -> 34.7 ms); a larger reduction would require incremental per-recipe totals or evaluating only visible recipe entries.
 
+## CPython 3.12 gen2 GC calibration (Fix 7)
+
+Measured in the client's own Python 3.12.16 interpreter (Wine):
+
+- Client configuration: default CPython GC thresholds (700, 10, 10), zero calls to gc.freeze().
+- Offline client startup baseline (after booting services and UI, before logging into space): 0.31 M tracked objects, 93 ms full gen2 collection.
+- Synthetic small-object scaling: 1 M tracked objects = 88 ms, 3 M = 279 ms, 6 M = 371 ms (60 to 90 ms per million small objects; real client objects cost more to traverse); ~0 ms after gc.freeze().
+
+## Ghost Protocol ballpark scan oracle (Fix 8)
+
+Run on the client's unmodified client_api.client.events.nearby.NearbyWatch.step and LiveGameContext.ball_item / type_info against a stand-in ballpark (90% asteroids, 10 newly appearing objects; identical emitted events, Wine):
+
+| Balls in ballpark | Shipped (Wine) | With Fix 8 (Wine) | Reduction |
+| --- | --- | --- | --- |
+| 100 | 3.0 ms | 0.5 ms | 6.0x (-83%) |
+| 1,000 | 30.0 ms | 4.5 ms | 6.7x (-85%) |
+| 3,000 | 89.0 ms | 14.0 ms | 6.4x (-84%) |
+
+Live Stillness closed-window confirmation (20 s read-only DXGI Present CSV, 479 frames, all UI windows closed):
+
+- 7 of 7 external-client 3 s list_nearby + list_cargo + list_overview + get_beam_state batches lined up with 120.5 to 153.6 ms DXGI stalls within -21 to +40 ms (accounting for 7 of all 10 frames >100 ms in the 20 s window).
+- Between those 3 s batches, exact 500 ms clockwork 67 to 72 ms hitches fired back-to-back, matching NearbyWatch.step at ~2,000+ ballpark objects (type_info accounts for 80 to 85% of the step cost and is shared by list_nearby, list_overview, and command_helpers).
+
 ## Live Stillness baseline context (2026-12-20 and 2026-12-21, build 3869583)
 
 Three read-only observations on live Stillness explain how these client defects interact with overall client frame pacing and server load:

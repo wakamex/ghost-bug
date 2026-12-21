@@ -6,6 +6,7 @@ import unittest
 from types import SimpleNamespace
 
 from patches.inventory_fixes import (
+    MemoizedTypeInfo,
     MemoizedVariantDensities,
     SharedCargoViewCache,
     evict_changed_descriptions,
@@ -328,6 +329,26 @@ class InventoryFixesTest(unittest.TestCase):
         self.assertEqual(len(cache), 297)
         self.assertEqual(evict_changed_descriptions(cache, item_ids=None, clear_all_when_none=True), 297)
         self.assertEqual(len(cache), 0)
+
+    def test_memoized_type_info_caches_static_lookups_across_ballpark_scans(self) -> None:
+        lookups = 0
+
+        def fake_lookup(type_id: int) -> SimpleNamespace:
+            nonlocal lookups
+            lookups += 1
+            return SimpleNamespace(type_id=type_id, type_name=f"Type-{type_id}", category_id=25)
+
+        memo = MemoizedTypeInfo(fake_lookup)
+        # Simulate 3,000 balls across 15 asteroid/object types scanned twice.
+        ball_types = [100 + (i % 15) for i in range(3000)]
+        first = [memo(tid) for tid in ball_types]
+        second = [memo(tid) for tid in ball_types]
+        self.assertEqual(lookups, 15)
+        self.assertEqual(first[0].type_name, "Type-100")
+        self.assertIs(first[0], second[0])
+        memo.clear()
+        memo(100)
+        self.assertEqual(lookups, 16)
 
 
 if __name__ == "__main__":
