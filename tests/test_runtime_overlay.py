@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import math
 import sys
+import threading
 import types
 import unittest
 from datetime import datetime, timedelta
@@ -46,6 +47,41 @@ class TestRuntimeOverlay(unittest.TestCase):
                 del sys.modules[name]
         sys.modules.update(self._saved_modules)
 
+    def _undo(self, fix_id):
+        sys._ghost_patcher["undos"].pop(fix_id)()
+
+    def _fake_inventory(self):
+        """The client's inventory cache: a handler that marks a stack stale first thing and then waits for its listeners"""
+        stale, waits = [], {}
+
+        class invCache:
+            def OnItemChange(self, item, change, location):
+                if details.is_neotype(item.typeID):
+                    details.mark_stale(item.itemID)
+                if item.itemID in waits:
+                    entered, go_on = waits[item.itemID]
+                    entered.set()
+                    go_on.wait(5)
+
+            def OnCapacityChange(self, module_id):
+                pass
+
+            def InvalidateLocationCache(self, item_id):
+                pass
+
+            def InvalidateCache(self):
+                pass
+
+        class invCacheContainer:
+            def _ProcessItemChange(self, item, change):
+                pass
+
+        details = _install_fake_module("neotype.client.variantdetails", {
+            "is_neotype": lambda type_id: type_id == 9, "mark_stale": stale.append, "put_many": lambda details_by_item_id: None})
+        const = _install_fake_module("eve.common.lib.appConst", {"ixLocationID": 1, "ixFlag": 2, "ixStackSize": 3})
+        module = _install_fake_module("eve.client.script.environment.invCache", {"invCache": invCache, "invCacheContainer": invCacheContainer})
+        return module, details, const, stale, waits
+
     def test_fix1_apply_idempotent_and_revert(self):
         class FakeCont:
             def __init__(self):
@@ -82,6 +118,127 @@ class TestRuntimeOverlay(unittest.TestCase):
         sys._ghost_patcher["undos"].pop("fix1_container_inplace")()
         c.OnVariantDetailsChanged([10])
         self.assertEqual(c.refreshes, 2)
+
+    def test_fix2_overlapping_moves_lose_no_refresh(self):
+        module, details, const, stale, waits = self._fake_inventory()
+        shipped, shipped_mark, cache = module.invCache.OnItemChange, details.mark_stale, module.invCache()
+        moved, drawn = {const.ixLocationID: 5, const.ixFlag: 0}, {const.ixStackSize: 7}
+
+        def event(item_id, change):
+            cache.OnItemChange(types.SimpleNamespace(itemID=item_id, typeID=9), change, None)
+
+        def under_way(item_id):
+            waits[item_id] = threading.Event(), threading.Event()
+            worker = threading.Thread(target=event, args=(item_id, moved))
+            worker.start()
+            self.assertTrue(waits[item_id][0].wait(5))
+            return worker
+
+        def finish(item_id, worker):
+            waits.pop(item_id)[1].set()
+            worker.join(5)
+
+        self.assertTrue(apply_selected(["fix2_invcache_pure_moves"])["ok"])
+        first, second = under_way(1), under_way(2)  # a loot of two stacks
+        event(3, drawn)
+        finish(1, first)  # the first ends before the second
+        finish(2, second)
+        event(4, drawn)
+        event(1, drawn)
+        event(5, {})
+        event(6, {**moved, **drawn})
+        self.assertEqual(stale, [3, 4, 1, 5, 6])  # everything but the two moves
+        cache.OnItemChange(types.SimpleNamespace(itemID=7, typeID=1), moved, None)  # not a stack with details
+        event(7, drawn)
+        self.assertEqual(stale[-1], 7)
+        self._undo("fix2_invcache_pure_moves")
+        self.assertIs(module.invCache.OnItemChange, shipped)
+        self.assertIs(details.mark_stale, shipped_mark)
+
+    def test_fix4_view_is_read_again_after_every_change(self):
+        module, details, _, _, _ = self._fake_inventory()
+        read, during = [], []
+
+        def shipped(creation):
+            read.append(creation)
+            for change in during:
+                change()
+            return (["container"], [len(read)])
+
+        cargo = _install_fake_module("frontier.creation.client.containers.cargo", {"creation_cargo_view": shipped})
+        tank = _install_fake_module("frontier.fuel.client.active_ship_tank", {"creation_cargo_view": shipped})
+        originals = [details.put_many, module.invCache.InvalidateCache, module.invCacheContainer._ProcessItemChange]
+        ship = types.SimpleNamespace(item_id=1, modules={10: None, 11: None})
+        cache, container = module.invCache(), module.invCacheContainer()
+        self.assertTrue(apply_selected(["fix4_shared_cargo_view"])["ok"])
+        view = tank.creation_cargo_view
+
+        view(ship)[1].append("a caller's own change")
+        self.assertEqual(view(ship), (["container"], [1]))  # read once, and callers do not share their lists
+        for change in (lambda: container._ProcessItemChange(None, {}), lambda: details.put_many({}), lambda: cache.OnCapacityChange(1),
+                       lambda: cache.InvalidateLocationCache(1), lambda: cache.InvalidateCache()):
+            seen = len(read)
+            change()
+            view(ship), view(ship)
+            self.assertEqual(len(read), seen + 1)
+
+        during.append(lambda: details.put_many({}))  # quantities arrive while the view waits for the server
+        cache.InvalidateCache()
+        view(ship)
+        during.clear()
+        seen = len(read)
+        view(ship), view(ship)
+        self.assertEqual(len(read), seen + 1)  # what was read meanwhile is not kept
+
+        self._undo("fix4_shared_cargo_view")
+        self.assertIs(cargo.creation_cargo_view, shipped)
+        self.assertEqual([details.put_many, module.invCache.InvalidateCache, module.invCacheContainer._ProcessItemChange], originals)
+        seen = len(read)
+        view(ship), view(ship)  # as fix 5 still calls it when only fix 4 is switched off
+        self.assertEqual(len(read), seen + 2)
+
+    def test_fix8_object_is_gone_when_its_data_is_gone(self):
+        class Watch:
+            def __init__(self):
+                self.next_read, self.system_id, self.known = 0.0, None, None
+
+            def step(self, ctx, now):
+                raise AssertionError("the client's own step is not needed here")
+
+        class Context:
+            def type_info(self, type_id):
+                return types.SimpleNamespace(group_id=1, category_id=6, type_name="Reflex", group_name="g", category_name="c")
+
+            def ballpark_current(self):
+                return True
+
+            def solar_system_id(self):
+                return 5
+
+            def _ego_ballpark(self):
+                return park
+
+            def _bracketable(self, ballpark, ball_id):
+                return ball_id in data
+
+            def ball_item(self, ball_id):
+                return data.get(ball_id)
+
+        park = types.SimpleNamespace(ego=1, balls={1: None, 7: None}, DistanceBetween=lambda a, b: 30.0)
+        ship = types.SimpleNamespace(type_id=3, item_id=None, owner_id=None)
+        data = {7: ship}
+        _install_fake_module("client_api.client.game_context", {"LiveGameContext": Context})
+        nearby = _install_fake_module("client_api.client.events.nearby", {
+            "NearbyWatch": Watch, "STATE_INTERVAL": 0.5, "NON_INTERACTABLE_GROUPS": set(), "ASTEROID_CATEGORY": 25,
+            "object_added": "added", "object_removed": "removed"})
+        self.assertTrue(apply_selected(["fix8_nearby_type_cache"])["ok"])
+        watch, ctx = nearby.NearbyWatch(), Context()
+        self.assertEqual(watch.step(ctx, 1.0), [])
+        del data[7]  # the client drops the data, the ball stays a while
+        self.assertEqual([(what, row["ball_id"]) for what, row in watch.step(ctx, 2.0)], [("removed", 7)])
+        data[7] = ship
+        (what, row), = watch.step(ctx, 3.0)
+        self.assertEqual((what, row["ball_id"], row["item_id"], row["owner_id"]), ("added", 7, 0, 0))
 
     def test_fix8_and_fix9_apply_and_revert(self):
         calls = []

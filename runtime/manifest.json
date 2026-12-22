@@ -6,7 +6,7 @@
   "kill_switch": false,
   "kill_switch_reason": null,
   "overlay_script_url": "apply_fixes.py",
-  "overlay_script_sha256": "c6ea5f1304cebf84bc0b2fafc075ddd3cf5309abb60f9c7d859009409e14800d",
+  "overlay_script_sha256": "a4f221865a110a728b6eb37c164c7d438d4ecabec234a7cfd3565d4ac6aeca76",
   "fixes": [
     {
       "id": "fix1_container_inplace",
@@ -40,7 +40,7 @@
       "title": "Share creation_cargo_view across listeners",
       "target_symbol": "frontier.creation.client.containers.cargo.creation_cargo_view",
       "impact": "-77% multi-container rescan CPU (~35 ms -> ~8 ms at 30 containers)",
-      "summary": "Cache creation_cargo_view per creation (returning shallow copies) until invCache receives an item, capacity, or session change.",
+      "summary": "Cache creation_cargo_view per creation (returning shallow copies) until an inventory change has been applied.",
       "revertable": true,
       "disabled": false
     },
@@ -66,7 +66,7 @@
       "id": "fix8_nearby_type_cache",
       "title": "Incremental NearbyWatch ball-ID diff and TypeInfo cache",
       "target_symbol": "NearbyWatch.step + LiveGameContext.type_info",
-      "impact": "282x faster NearbyWatch at 3,000 balls (102.6 -> 0.36 ms native Windows)",
+      "impact": "NearbyWatch step at 3,000 balls 170.1 -> 0.45 ms (native Windows)",
       "summary": "Diff ballpark.balls IDs instead of IterBallIdsByDistance + GetBall + GetCrData + ball_item on existing balls/asteroids, plus cache static LiveGameContext.type_info.",
       "revertable": true,
       "disabled": false

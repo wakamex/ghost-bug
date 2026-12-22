@@ -123,8 +123,10 @@ class SharedCargoViewCache:
     other consumers) each invoke `creation_cargo_view(creation)` after a single item change,
     re-listing every container module and re-summing every stack's volume.
 
-    This cache retains `(containers, items)` per `(creation.item_id, sorted module keys)` and
-    clears on `OnItemChange`, `OnItemsChanged`, `OnCapacityChange`, or `OnSessionChanged`.
+    This cache retains `(containers, items)` per `(creation.item_id, sorted module keys)`. Call
+    `invalidate()` right after each change is applied: `invCacheContainer._ProcessItemChange`,
+    `variantdetails.put_many`, and `invCache.OnCapacityChange`, `InvalidateLocationCache` and
+    `InvalidateCache`. A scan can wait for the server, so a view read across a change is not kept.
     Returns shallow copies of the cached lists so callers cannot mutate cached entries.
     """
 
@@ -134,6 +136,7 @@ class SharedCargoViewCache:
     ) -> None:
         self._scan_view = scan_view
         self._views: dict[tuple[Any, tuple[Any, ...]], tuple[tuple[Any, ...], tuple[Any, ...]]] = {}
+        self._changes = 0
 
     def __call__(self, creation: Any) -> tuple[list[Any], list[Any]]:
         if creation is None:
@@ -142,12 +145,15 @@ class SharedCargoViewCache:
         key = (creation.item_id, tuple(sorted(modules)))
         cached = self._views.get(key)
         if cached is None:
+            changes = self._changes
             containers, items = self._scan_view(creation)
             cached = (tuple(containers), tuple(items))
-            self._views[key] = cached
+            if self._changes == changes:
+                self._views[key] = cached
         return list(cached[0]), list(cached[1])
 
     def invalidate(self) -> None:
+        self._changes += 1
         self._views.clear()
 
 
@@ -278,7 +284,9 @@ def diff_nearby_ball_ids(
     `prev_known` or `ignored_ids`. Confirmed asteroid and non-interactable ball IDs are
     cached in `ignored_ids` (pruned whenever they leave `live_ids`) because a ball's
     typeID is immutable; balls whose slimItem or CR data has not arrived yet are NOT
-    added to `ignored_ids` so late arrivals are never missed.
+    added to `ignored_ids` so late arrivals are never missed. A known ball that stops being
+    bracketable is removed, since the client can drop an object's data before its ball. Objects
+    can lack an item ID or owner ID: send 0 for those, because the API refuses `null`.
 
     Returns `(current_known, added_rows, removed_pairs)`.
     """
@@ -298,7 +306,7 @@ def diff_nearby_ball_ids(
             current[bid] = item.type_id
         return current, [], []
 
-    current = {bid: tid for bid, tid in prev_known.items() if bid in live_ids}
+    current = {bid: tid for bid, tid in prev_known.items() if bid in live_ids and is_bracketable(bid)}
     added: list[tuple[float, int, Any, Any]] = []
     for bid in live_ids - prev_known.keys() - ignored_ids:
         if not is_bracketable(bid):

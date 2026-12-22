@@ -88,7 +88,7 @@ Edge cases verified on Fix 5:
 
 ### Duplicate per-change cargo rescans (Fix 4)
 
-Once container caches are warm, each item change still causes four separate listeners to rescan every container on the ship and re-sum all stack volumes (scaling roughly 1.15 ms per container per change under Wine). Caching creation_cargo_view per (creation.item_id, module set) and invalidating on OnItemChange, OnItemsChanged, OnCapacityChange, and OnSessionChanged eliminates the duplicate scans with identical picker fills:
+Once container caches are warm, each item change still causes four separate listeners to rescan every container on the ship and re-sum all stack volumes (scaling roughly 1.15 ms per container per change under Wine). Caching creation_cargo_view per (creation.item_id, module set) and invalidating it after every inventory change eliminates the duplicate scans with identical picker fills:
 
 | Listener (N = 30 containers, 8 stacks each) | As shipped (Wine) | With Fix 4 (Wine) |
 | --- | --- | --- |
@@ -146,6 +146,20 @@ Verified live on Stillness build 3871971 (Sigils 0.8.3.0) with Fix 6 applied in 
 | P2 | Fix 6 alone | 55.47 | 61.00 / 232.73 | 15 | 1,540.6 / 945.3 / 746.1 | 518.6 |
 
 Every metric reversed cleanly on revert (P1 -> U2) and improved again on re-apply (U2 -> P2): pooled FPS rose +7.4% (50.94 -> 54.67), pooled p99 fell -43.4% (127.7 -> 72.2 ms), pooled max fell -28.3% (327.1 -> 234.4 ms), >= 60 ms frames fell -26.5% (49 -> 36), describe CPU fell -52.9%, and rangecheck CPU fell -60.6%, while the untouched negative-control creation_cargo_view stayed flat at 518 to 580 ms across all four windows.
+
+## Corrections in v0.2.3
+
+The runtime versions of Fixes 2, 4 and 8 in v0.2.2 and earlier changed what the client shows or reports. Tested offline on build 3873431 with the client's own code: its inventory cache, stack details and cargo view against a stand-in server that answers after 108 ms, and its NearbyWatch and event ticker on invented surroundings.
+
+| Fix | Fault up to v0.2.2 | Offline result, v0.2.2 | Offline result, v0.2.3 |
+| --- | --- | --- | --- |
+| 2 | Item events run side by side. When several stacks moved at once, the temporary replacement of variantdetails.mark_stale could stay for good, and amounts were no longer refreshed, even after a revert | Item list, with Fixes 2, 4 and 5 on: wrong for 2 of 7 stacks after a load, a loot of three stacks and more loads | All amounts right |
+| 4 | The cached cargo view was cleared before a change was applied, and a view read during a change was kept | Cargo view, with Fixes 2, 4 and 5 on: wrong for 1 of 4 stacks after the first load, 3 of 7 after the loot | All amounts right |
+| 8 | An object without an item ID was reported with null instead of 0. The API refuses such an event and switches the watch off until its service restarts, so no object_added or object_removed follows. An object whose data was dropped before its ball was reported as gone too late | 1,219 of 3,000 random steps differ from the client's own watch | 0 of 3,000 differ |
+
+Restart a client that ran v0.2.2 or earlier before loading v0.2.3: loading it over the old version brings back neither lost refreshes of amounts nor stopped object events.
+
+The new Fix 8 also checks on every step that known objects still have their data. In one run on 3,000 balls, a step took 170.1 ms as shipped, 0.38 ms with v0.2.2 and 0.45 ms with v0.2.3 (1,000 balls: 57.7, 0.15 and 0.18 ms; 100 balls: 7.3, 0.04 and 0.04 ms). The timings of Fix 8 elsewhere in this repository are from v0.2.2 and earlier.
 
 ## Ghost Protocol ballpark scan oracle (Fix 8a and Fix 8b)
 

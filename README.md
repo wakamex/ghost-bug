@@ -4,6 +4,8 @@ Client-side Python fix proposals, live Stillness A/B verifications, and profilin
 
 This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase. Live in-memory A/B verification used our separate Fenris-only QA loader at https://github.com/wakamex/ghost-patcher (do not run on live servers unless you work for Fenris; modifying a running client violates the EULA).
 
+v0.2.3 corrects Fixes 2, 4 and 8. Their runtime versions up to v0.2.2 could show wrong stack amounts and stop object_added and object_removed events until the client was restarted; see "Corrections in v0.2.3" in TESTING.md.
+
 ## Impact across all nine fixes
 
 Each fix below was measured independently against unmodified EVE Frontier builds 3869583 and 3871971 (offline runtime overlays without modifying installed files, plus live Stillness A/B and A-B-A-B verifications on Fixes 1, 2, 4, 6, 8, 9, and 10, and full 9-fix live apply/revert certification on build 3871971). Eight fixes affect all players; Fix 8 affects clients with Ghost Protocol (external programs) enabled.
@@ -16,7 +18,7 @@ Each fix below was measured independently against unmodified EVE Frontier builds
 | 4. Share cargo view scan | Item change on multi-container ship | Cuts 5 duplicate full-ship container scans down to 1 | -77% scan time at 30 containers; live A-B-A-B: cargo-view slow frames 2 -> 0 -> 3 -> 0 |
 | 5. Parallel container open | Cold Inventory open on multi-container ship | Collapses 4N + 3 serial server calls into ~7 round trips | 12.53 -> 0.73 s at 30 containers (17.2x) |
 | 6. Keep material descriptions | Stack change with Digital Chemistry open | Stops re-evaluating every stack's traits across all 263 recipes | 545 -> 87 ms offline (-84%); live 3871971 A-B-A-B (116 stacks): p99 163.5 -> 83.4 -> 91.9 -> 61.0 ms (-43%), rangecheck -61% |
-| 8. Incremental NearbyWatch + TypeInfo cache (Ghost Protocol) | Every 0.5 s NearbyWatch / list_nearby scan | Diffs ballpark.balls IDs instead of IterBallIdsByDistance + 6 evetypes lookups per asteroid | 102.6 -> 0.36 ms at 3,000 balls (282x, native Windows); 9.5x-11.3x enriched on live field arrival |
+| 8. Incremental NearbyWatch + TypeInfo cache (Ghost Protocol) | Every 0.5 s NearbyWatch / list_nearby scan | Diffs ballpark.balls IDs instead of IterBallIdsByDistance + 6 evetypes lookups per asteroid | 102.6 -> 0.36 ms at 3,000 balls (282x, native Windows, v0.2.2; v0.2.3 takes 0.45 instead of 0.38 ms in a direct comparison); 9.5x-11.3x enriched on live field arrival |
 | 9. Guard NaN / backward-dt springs | Poisoned HUD SpringDampedValue (e.g. AttitudeAxis) | Stops permanent per-frame exception + Sentry serialization loop | Live Stillness: 17.0 -> 24.8 FPS (+46%), p99 161 -> 81 ms, >100 ms stalls 27 -> 1 |
 | 10. Release leaked _geo2.pyd refs (Vec3Project + 4 siblings) | Projected 3D HUD/callout/camera points (every frame) | Eliminates 10+ GiB / 300 M-object native refcount memory leak | 4.00 -> 0.00 blocks/call offline; live 3871971 Assembly A/B: +78 leaked blocks/10 s -> 0 |
 
@@ -120,7 +122,7 @@ Where: eve/client/script/environment/invCache.py, method invCache.OnItemChange.
 
 Current behavior: OnItemChange calls variantdetails.mark_stale(item.itemID) unconditionally for every neoType item change, including pure moves where change contains only ixLocationID and/or ixFlag. Every non-coalesced move burst triggers a follow-up GetVariantDetails RPC to invbroker and broadcasts OnVariantDetailsChanged to every open window even though neither material properties nor continuous quantity changed.
 
-Change: guard the variantdetails.mark_stale(item.itemID) call so it is skipped when change is non-empty and every key in change is in {const.ixLocationID, const.ixFlag}. Any change touching stacksize, quantity, owner, or merges continues to mark stale and refetch normally.
+Change: guard the variantdetails.mark_stale(item.itemID) call so it is skipped when change is non-empty and every key in change is in {const.ixLocationID, const.ixFlag}. Any change touching stacksize, quantity, owner, or merges continues to mark stale and refetch normally. Decide this per item inside OnItemChange: item events run side by side, so replacing mark_stale while one is handled also drops the refreshes of others.
 
 Upstream verification required before shipping: confirm on the server that a pure location/flag move (without merge or split) can never alter a neoType stack's variant properties or continuous quantity.
 
@@ -138,7 +140,7 @@ Where: frontier/creation/client/containers/cargo.py, function creation_cargo_vie
 
 Current behavior: after a single item change on a multi-container ship, the location picker, capacity gauge, fuel display (twice), and take-cargo HUD each call creation_cargo_view(creation) independently, re-listing every container and re-summing every stack's volume (5 full scans, ~35 ms at 30 containers under Wine).
 
-Change: cache `(containers, items)` per `(creation.item_id, sorted module keys)`, return shallow copies or frozen tuples so callers cannot mutate shared state, and clear the cache on invCache OnItemChange, OnItemsChanged, OnCapacityChange, and OnSessionChanged.
+Change: cache `(containers, items)` per `(creation.item_id, sorted module keys)`, return shallow copies or frozen tuples so callers cannot mutate shared state, and clear the cache right after each change is applied: invCacheContainer._ProcessItemChange, variantdetails.put_many, and invCache.OnCapacityChange, InvalidateLocationCache and InvalidateCache. A scan can wait for the server, so do not keep a view that was read across a change.
 
 ### Fix 5: Prefetch uncached ship containers in parallel on inventory open
 
@@ -162,7 +164,7 @@ Where: client_api/client/game_context.py (LiveGameContext.type_info) and client_
 
 Current behavior: NearbyWatch.step runs every 0.5 s over every ball in the ballpark via balls_by_distance(float('inf')), executing Park.IterBallIdsByDistance, Park.GetBall, GetCrData, ball_item, and type_info (six evetypes lookups including localized names) on all 2,000 to 3,000 balls before discarding asteroids and already-known objects (102.6 ms at 3,000 balls natively).
 
-Change: cache static TypeInfo per type_id for the session, and diff ballpark.balls keys directly in NearbyWatch.step while caching confirmed asteroid/non-interactable ball IDs (pruned on leave; never caching None GetInvItem/GetCrData so late arrivals stay intact), computing DistanceBetween only for newly added objects (102.6 -> 0.36 ms at 3,000 balls, 282x faster, identical events).
+Change: cache static TypeInfo per type_id for the session, and diff ballpark.balls keys directly in NearbyWatch.step while caching confirmed asteroid/non-interactable ball IDs (pruned on leave; never caching None GetInvItem/GetCrData so late arrivals stay intact), computing DistanceBetween only for newly added objects (102.6 -> 0.36 ms at 3,000 balls, 282x faster, in v0.2.2). Report a known object as gone as soon as the client drops its data, and send 0 for a missing item ID or owner ID, because the API refuses null. With both, the events are the same as from the client's own watch through 3,000 random steps.
 
 ### Fix 9: Guard non-finite values and backward dt in graviton.spring_damped_value.SpringDampedState
 

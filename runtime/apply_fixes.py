@@ -22,6 +22,20 @@ def _registry() -> dict[str, Any]:
     return reg
 
 
+def _replace_everywhere(name, shipped, new):
+    """Puts `new` into every loaded module that holds the shipped function under this name, and returns the undo"""
+    holders = [mod for mod in list(sys.modules.values()) if getattr(mod, name, None) is shipped]
+    for mod in holders:
+        setattr(mod, name, new)
+
+    def undo():
+        for mod in holders:
+            if getattr(mod, name, None) is new:
+                setattr(mod, name, shipped)
+
+    return undo
+
+
 def _apply_fix1_container_inplace():
     from eve.client.script.ui.shared import container
 
@@ -70,30 +84,38 @@ def _apply_fix1_container_inplace():
 
 
 def _apply_fix2_invcache_pure_moves():
+    """A stack that only changes its place keeps its known quantity and properties instead of having them fetched again
+
+    Every item event has a microthread of its own, so the handling of many moves overlaps, in any order.
+    """
     from eve.client.script.environment import invCache as module
     from eve.common.lib import appConst as const
     from neotype.client import variantdetails
 
-    shipped = module.invCache.OnItemChange
+    shipped, shipped_mark = module.invCache.OnItemChange, variantdetails.mark_stale
     pure_move = frozenset((const.ixLocationID, const.ixFlag))
+    moving = set()  # stacks whose move is being handed to the shipped handler, which marks them stale first thing
+
+    def mark_stale(item_id):
+        if item_id in moving:
+            moving.discard(item_id)
+        else:
+            shipped_mark(item_id)
 
     def OnItemChange(self, item, change, location):
+        if change and pure_move.issuperset(change):
+            moving.add(item.itemID)
         try:
-            if change and set(change).issubset(pure_move) and variantdetails.is_neotype(item.typeID):
-                real_mark_stale = variantdetails.mark_stale
-                variantdetails.mark_stale = lambda _item_id: None
-                try:
-                    return shipped(self, item, change, location)
-                finally:
-                    variantdetails.mark_stale = real_mark_stale
-        except Exception:
-            pass
-        return shipped(self, item, change, location)
+            return shipped(self, item, change, location)
+        finally:
+            moving.discard(item.itemID)
 
+    variantdetails.mark_stale = mark_stale
     module.invCache.OnItemChange = OnItemChange
 
     def undo():
         module.invCache.OnItemChange = shipped
+        variantdetails.mark_stale = shipped_mark
 
     return undo
 
@@ -148,11 +170,17 @@ def _get_live_invcache():
 
 
 def _apply_fix4_shared_cargo_view():
-    from frontier.creation.client.containers import cargo
+    """The view of the ship's cargo is read once after each change instead of once per listener
 
-    cache = _get_live_invcache()
+    A view holds each stack's place, quantity and volume and each container's room.
+    """
+    from eve.client.script.environment import invCache as module
+    from frontier.creation.client.containers import cargo
+    from neotype.client import variantdetails
+
     shipped = cargo.creation_cargo_view
     views: dict[Any, Any] = {}
+    changes, active = 0, True
 
     def _clone_view(val):
         if isinstance(val, list):
@@ -162,41 +190,51 @@ def _apply_fix4_shared_cargo_view():
         return val
 
     def creation_cargo_view(creation):
-        if creation is None:
+        if creation is None or not active:  # another fix may still call this one after its undo
             return shipped(creation)
         try:
             key = (creation.item_id, tuple(sorted(creation.modules)))
         except Exception:
             return shipped(creation)
         if key not in views:
-            views[key] = shipped(creation)
+            before = changes
+            view = shipped(creation)  # can wait for the server
+            if changes != before:
+                return view
+            views[key] = view
         return _clone_view(views[key])
 
-    patched_mods = []
-    for mod in list(sys.modules.values()):
-        if mod is not None and getattr(mod, "creation_cargo_view", None) is shipped:
-            setattr(mod, "creation_cargo_view", creation_cargo_view)
-            patched_mods.append(mod)
+    def forget_after(shipped_change):
+        def changed(*args, **kwargs):
+            nonlocal changes
+            try:
+                return shipped_change(*args, **kwargs)
+            finally:
+                changes += 1
+                views.clear()
 
-    hooked = {}
-    for name in ("OnItemChange", "OnItemsChanged", "OnCapacityChange", "OnSessionChanged"):
-        orig = getattr(cache, name, None)
-        if orig is None:
-            continue
+        return changed
 
-        def forget_then(*args, _orig=orig, **kwargs):
-            views.clear()
-            return _orig(*args, **kwargs)
-
-        hooked[name] = orig
-        setattr(cache, name, forget_then)
+    hooked = [
+        (owner, name, getattr(owner, name))
+        for owner, name in (
+            (module.invCacheContainer, "_ProcessItemChange"),  # a stack came, went or changed
+            (variantdetails, "put_many"),  # quantities and densities arrived
+            (module.invCache, "OnCapacityChange"),
+            (module.invCache, "InvalidateLocationCache"),
+            (module.invCache, "InvalidateCache"),
+        )
+    ]
+    undo_view = _replace_everywhere("creation_cargo_view", shipped, creation_cargo_view)
+    for owner, name, orig in hooked:
+        setattr(owner, name, forget_after(orig))
 
     def undo():
-        for mod in patched_mods:
-            if getattr(mod, "creation_cargo_view", None) is creation_cargo_view:
-                setattr(mod, "creation_cargo_view", shipped)
-        for name, orig in hooked.items():
-            setattr(cache, name, orig)
+        nonlocal active
+        active = False
+        undo_view()
+        for owner, name, orig in hooked:
+            setattr(owner, name, orig)
         views.clear()
 
     return undo
@@ -376,7 +414,8 @@ def _apply_fix8_nearby_type_cache():
                     self.known = current
                     return []
 
-                current = {bid: tid for bid, tid in prev_known.items() if bid in live_ids}
+                # An object is gone as soon as the client drops its data, which can be before its ball goes.
+                current = {bid: tid for bid, tid in prev_known.items() if bid in live_ids and ctx._bracketable(ballpark, bid)}
                 added = []
                 for bid in live_ids - prev_known.keys() - ignored:
                     if not ctx._bracketable(ballpark, bid):
@@ -405,7 +444,7 @@ def _apply_fix8_nearby_type_cache():
                         nearby_mod.object_added,
                         {
                             "ball_id": bid,
-                            "item_id": item.item_id,
+                            "item_id": item.item_id or 0,
                             "type_id": item.type_id,
                             "type_name": info.type_name,
                             "group_name": info.group_name,
