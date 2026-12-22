@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "release_tag": "v0.2.2",
+  "release_tag": "v0.2.3",
   "target_build": 3873431,
   "code_ccp_sha256": "261b860610ff8e3c0f2c2bd949301a76dba5268b9452f958d820b5517611f423",
   "kill_switch": false,
