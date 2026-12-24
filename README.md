@@ -1,8 +1,10 @@
 # ghost-bug
 
-Client-side Python fix proposals, live Stillness A/B verifications, and profiling reports for Cycle 8 performance bottlenecks in EVE Frontier (verified on Stillness builds 3869583, 3871971 / 0.8.3.0, and 3873431 / 0.8.3.1).
+Client-side Python fix proposals, live Stillness A/B verifications, and profiling reports for Cycle 8 performance bottlenecks in EVE Frontier (verified on Stillness builds 3869583, 3871971 / 0.8.3.0, 3873431 / 0.8.3.1, and 3876833).
 
 This repository ships no patcher, binary, or game files. It provides standalone replacement functions, unit tests, and offline verification results so EVE Frontier engineers can apply the fixes directly in their codebase. Live in-memory A/B verification used our separate Fenris-only QA loader at https://github.com/wakamex/ghost-patcher (do not run on live servers unless you work for Fenris; modifying a running client violates the EULA).
+
+v0.2.4 corrects Fix 1. Its runtime version up to v0.2.3 could stop the picture when many stacks changed at once and show a stack twice in the icon view; see "Correction of Fix 1 in v0.2.4" in TESTING.md.
 
 v0.2.3 corrects Fixes 2, 4 and 8. Their runtime versions up to v0.2.2 could show wrong stack amounts and stop object_added and object_removed events until the client was restarted; see "Corrections in v0.2.3" in TESTING.md.
 
@@ -110,7 +112,7 @@ Current behavior: when variantdetails finishes fetching updated neoType properti
 
 Change: go once over the shown rows (in the icon view, over each row's internalNodes), and give every node whose itemID is in set(itemIDs) the new data from self.GetItemData(rec), then reload its panel if it has one. Call blue.pyos.BeNice() between two nodes, and keep self.Refresh() as a fallback if an exception occurs. While self.refreshingView is set, set self.reRefreshView instead, so RefreshView repeats itself.
 
-Do not call self.UpdateItem(rec) per record, as this fix did up to v0.2.3. It searches the whole hold for each record, and in the icon view it can show a stack twice when the items were sorted another way since the icons were made. The runtime version therefore also replaces UpdateItem. See [TESTING.md](TESTING.md), section "Correction of Fix 1 after v0.2.3".
+Do not call self.UpdateItem(rec) per record, as this fix did up to v0.2.3. It searches the whole hold for each record, and in the icon view it can show a stack twice when the items were sorted another way since the icons were made. The runtime version therefore also replaces UpdateItem. See [TESTING.md](TESTING.md), section "Correction of Fix 1 in v0.2.4".
 
 Important upstream integration notes from testing:
 
