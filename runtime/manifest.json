@@ -6,14 +6,14 @@
   "kill_switch": false,
   "kill_switch_reason": null,
   "overlay_script_url": "apply_fixes.py",
-  "overlay_script_sha256": "a4f221865a110a728b6eb37c164c7d438d4ecabec234a7cfd3565d4ac6aeca76",
+  "overlay_script_sha256": "03a1f5314cc851df01ebf75cc558b6f297d07fc00043b239a4a6c26da90f9612",
   "fixes": [
     {
       "id": "fix1_container_inplace",
       "title": "Inventory container in-place row update",
-      "target_symbol": "_InvContBase.OnVariantDetailsChanged",
+      "target_symbol": "_InvContBase.OnVariantDetailsChanged, _InvContBase.UpdateItem",
       "impact": "28x-266x faster per stack change; 5-10 dropped 60 Hz frames -> 0",
-      "summary": "Update only changed item rows in place (plus offscreen cached labels) instead of tearing down and rebuilding the entire container via Refresh(), with safe Refresh() fallback if UpdateItem raises.",
+      "summary": "Redraws changed stacks where they are shown, any number in one pass and with turns for the frame between them, instead of rebuilding the window. A stack no longer shows twice when it changes during a refresh. Anything unexpected ends in the client's own Refresh.",
       "revertable": true,
       "disabled": false
     },

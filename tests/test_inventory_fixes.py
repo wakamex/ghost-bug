@@ -22,85 +22,72 @@ IX_STACK_SIZE = 9
 IX_QUANTITY = 5
 
 
-class _Entry:
-    def __init__(self, item: SimpleNamespace, label: str, panel: object | None) -> None:
-        self.item = item
-        self.label = label
-        self.panel = panel
-
-
 class _FakeContainer:
-    def __init__(self, n_items: int, visible_count: int = 10, fail_update: bool = False) -> None:
+    """A hold of n stacks in the icon view, three to a row, or in the details view; the first ones have a panel"""
+
+    def __init__(self, n_items: int, view: str = "icons", visible_count: int = 10, fail: bool = False) -> None:
+        self.viewMode = view
+        self.refreshingView = self.reRefreshView = self.destroyed = False
         self.items = [SimpleNamespace(itemID=1000 + i) for i in range(n_items)]
         self.quantities = {rec.itemID: 10.0 for rec in self.items}
-        nodes = []
-        for idx, rec in enumerate(self.items):
-            panel = SimpleNamespace(loaded_label=f"{rec.itemID}:10.0") if idx < visible_count else None
-            nodes.append(_Entry(rec, f"{rec.itemID}:10.0", panel))
-        self.scroll = SimpleNamespace(sr=SimpleNamespace(nodes=nodes))
-        self.refresh_calls = 0
-        self.update_calls = 0
-        self.fail_update = fail_update
+        self.nodes = [{"item": rec, "viewMode": view, "label": "old", "__guid__": "shown", "selected": rec.itemID == 1002} for rec in self.items]
+        for node in self.nodes[:visible_count]:
+            node["panel"] = SimpleNamespace(destroyed=False, sr=SimpleNamespace(node=node), Load=self.loaded)
+        rows = [{"internalNodes": self.nodes[i:i + 3] + [None]} for i in range(0, n_items, 3)] if view == "icons" else self.nodes
+        self.scroll = SimpleNamespace(sr=SimpleNamespace(nodes=rows, id=None))
+        self.refresh_calls, self.fail = 0, fail
+        self.drawn: dict[int, float] = {}
 
-    def UpdateItem(self, rec: SimpleNamespace) -> None:
-        self.update_calls += 1
-        if self.fail_update:
+    def loaded(self, node: dict) -> None:
+        self.drawn[node["item"].itemID] = node["quantity"]
+
+    def GetItemData(self, rec: SimpleNamespace, scroll_id: object) -> dict:
+        if self.fail:
             raise TypeError("'NoneType' object is not iterable")
-        for entry in self.scroll.sr.nodes:
-            if entry.item.itemID == rec.itemID and entry.panel is not None:
-                entry.panel.loaded_label = f"{rec.itemID}:{self.quantities[rec.itemID]}"
-                entry.label = entry.panel.loaded_label
+        return {"item": rec, "quantity": self.quantities[rec.itemID], "viewMode": self.viewMode, "__guid__": "row"}
 
     def Refresh(self) -> None:
         self.refresh_calls += 1
-        for entry in self.scroll.sr.nodes:
-            lbl = f"{entry.item.itemID}:{self.quantities[entry.item.itemID]}"
-            entry.label = lbl
-            if entry.panel is not None:
-                entry.panel.loaded_label = lbl
 
 
 class InventoryFixesTest(unittest.TestCase):
-    def test_in_place_update_avoids_full_refresh_and_updates_visible_and_offscreen(self) -> None:
-        cont = _FakeContainer(n_items=50, visible_count=10)
-        cont.quantities[1002] = 42.5
-        cont.quantities[1035] = 99.0
-
-        def refresh_label(rec: SimpleNamespace, entry: _Entry) -> None:
-            entry.label = f"{rec.itemID}:{cont.quantities[rec.itemID]}"
-
-        status = handle_variant_details_changed(
-            cont,
-            [1002, 1035],
-            refresh_offscreen_label=refresh_label,
-        )
-        self.assertEqual(status, "updated_in_place")
-        self.assertEqual(cont.refresh_calls, 0)
-        self.assertEqual(cont.update_calls, 2)
-        self.assertEqual(cont.scroll.sr.nodes[2].panel.loaded_label, "1002:42.5")
-        self.assertEqual(cont.scroll.sr.nodes[35].label, "1035:99.0")
+    def test_in_place_update_redraws_only_changed_stacks_where_they_are(self) -> None:
+        for view in ("icons", "details"):
+            cont = _FakeContainer(n_items=50, view=view)
+            cont.quantities[1002] = 42.5
+            cont.quantities[1035] = 99.0
+            cont.items.reverse()  # sorted another way while the nodes are still the old ones
+            turns: list[int] = []
+            status = handle_variant_details_changed(
+                cont,
+                [1002, 1035],
+                refresh_offscreen_label=lambda rec, node: node.update(label=f"{rec.itemID}:{node['quantity']}"),
+                give_way=lambda: turns.append(1),
+            )
+            self.assertEqual((status, cont.refresh_calls, len(turns)), ("updated_in_place", 0, 1))
+            self.assertEqual(cont.drawn, {1002: 42.5})
+            self.assertEqual(cont.nodes[35]["label"], "1035:99.0")
+            self.assertEqual((cont.nodes[2]["selected"], cont.nodes[2]["__guid__"], cont.nodes[3]["label"]), (True, "shown", "old"))
+            self.assertEqual(len(cont.items), 50)
 
     def test_unrelated_or_empty_item_ids_are_noop(self) -> None:
         cont = _FakeContainer(n_items=10)
         self.assertEqual(handle_variant_details_changed(cont, []), "noop")
         self.assertEqual(handle_variant_details_changed(cont, [99999]), "noop")
-        self.assertEqual(cont.refresh_calls, 0)
-        self.assertEqual(cont.update_calls, 0)
+        self.assertEqual((cont.refresh_calls, cont.drawn), (0, {}))
 
-    def test_icon_view_type_error_falls_back_to_refresh(self) -> None:
-        cont = _FakeContainer(n_items=15, fail_update=True)
-        cont.quantities[1004] = 77.0
+    def test_change_during_a_refresh_is_left_to_the_refresh(self) -> None:
+        cont = _FakeContainer(n_items=10)
+        cont.refreshingView = True
+        self.assertEqual(handle_variant_details_changed(cont, [1004]), "left_to_refresh")
+        self.assertEqual((cont.reRefreshView, cont.refresh_calls, cont.drawn), (True, 0, {}))
+
+    def test_error_falls_back_to_refresh(self) -> None:
+        cont = _FakeContainer(n_items=15, fail=True)
         errors: list[Exception] = []
-        status = handle_variant_details_changed(
-            cont,
-            [1004],
-            on_fallback_error=errors.append,
-        )
-        self.assertEqual(status, "fallback_refresh")
-        self.assertEqual(len(errors), 1)
+        status = handle_variant_details_changed(cont, [1004], on_fallback_error=errors.append)
+        self.assertEqual((status, cont.refresh_calls), ("fallback_refresh", 1))
         self.assertIsInstance(errors[0], TypeError)
-        self.assertEqual(cont.refresh_calls, 1)
-        self.assertEqual(cont.scroll.sr.nodes[4].panel.loaded_label, "1004:77.0")
 
     def test_skip_mark_stale_only_for_pure_location_or_flag_moves(self) -> None:
         self.assertFalse(

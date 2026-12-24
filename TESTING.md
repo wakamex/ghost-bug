@@ -161,6 +161,20 @@ Restart a client that ran v0.2.2 or earlier before loading v0.2.3: loading it ov
 
 The new Fix 8 also checks on every step that known objects still have their data. In one run on 3,000 balls, a step took 170.1 ms as shipped, 0.38 ms with v0.2.2 and 0.45 ms with v0.2.3 (1,000 balls: 57.7, 0.15 and 0.18 ms; 100 balls: 7.3, 0.04 and 0.04 ms). The timings of Fix 8 elsewhere in this repository are from v0.2.2 and earlier.
 
+## Correction of Fix 1 after v0.2.3
+
+Up to v0.2.3, Fix 1 called the client's UpdateItem for every changed stack. That had two faults when many stacks changed at once or while the window was refreshing. In a live client with 557 stacks aboard, the picture stopped for 0.96 s when details of many stacks arrived together, most of it in that search.
+
+Tested offline with the client's own inventory window on build 3873431, all 557 stacks changed at once, best of two runs. The v0.2.3 column is UpdateItem per stack.
+
+| View | Time, v0.2.3 | Time, corrected | Stacks shown twice, of 5 changed after the items were sorted anew, v0.2.3 | Corrected |
+| --- | --- | --- | --- | --- |
+| Icons | 323 ms | 147 ms | 5 | 0 |
+| Details | 269 ms | 182 ms | 0 | 0 |
+| List | 373 ms | 266 ms | 0 | 0 |
+
+The corrected version also lets the client draw between two stacks. With 30 stacks changed it takes 10 ms instead of 13 in the icon view, but 22 instead of 12 in details and 24 instead of 16 in the list, and with a single stack about 0.3 ms more. After each of 7 changes in each view, every stack's amount, label and data equal those after the client's own full refresh. A selected icon stays selected; with v0.2.3 it did not.
+
 ## Ghost Protocol ballpark scan oracle (Fix 8a and Fix 8b)
 
 Run on the client's unmodified client_api.client.events.nearby.NearbyWatch.step and LiveGameContext.ball_item / type_info against a stand-in ballpark (90% asteroids, 10 newly appearing objects and 5 removed objects; 100% identical emitted object_added and object_removed events).
@@ -270,7 +284,7 @@ Stubbed or excluded in Tier 2:
 Caveats discovered during testing (actionable before upstream merge):
 
 1. Off-screen cached row labels in details view: "Displayed rows match" compares item_columns.GetItemLabel(rec, entry, 0) (what InvItem.UpdateLabel displays when loaded). Rows below the visible viewport retain the previous cached entry.label string until scrolled into view, when the panel recomputes it. Any sort or text filter reading entry.label on off-screen rows would see stale quantities unless UpdateItem also updates entry.label.
-2. Icon view UpdateItem TypeError: in icon/grid view, the shipped _InvContBase.UpdateItem branch raised a TypeError iterating rowNode.internalNodes, causing the overlay's exception handler to fall back to self.Refresh(). Inspecting and fixing that loop in icon view would extend the speedup from details/list view to icon/grid view as well.
+2. Icon view: the A/B timings in this file up to v0.2.3 are of the details view. The icon view is covered in "Correction of Fix 1 after v0.2.3".
 3. Pure-move server invariant for Fix 2: confirm server-side that an item change carrying only ixLocationID and/or ixFlag never alters neoType properties or continuous quantity.
 4. Synthetic test artifact checked and excluded: invCache.OnItemChange calls logmodule.LogTraceback('invCache processing a ixQuantity change') when const.ixQuantity appears in change. Normal stack-size updates use const.ixStackSize, so that traceback is an intentional legacy deprecation check rather than a mining-tick defect.
 

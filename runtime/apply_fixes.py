@@ -37,48 +37,66 @@ def _replace_everywhere(name, shipped, new):
 
 
 def _apply_fix1_container_inplace():
+    """A stack that changes is redrawn where it is shown, instead of the whole window being rebuilt
+
+    One pass over the icons or rows serves any number of stacks. The client's UpdateItem goes through the hold for each
+    stack. In the icon view it also takes the icon's position for the item's: during a refresh the two differ, and it
+    then puts the stack into the next free slot, where it shows a second time.
+    """
+    import blue
     from eve.client.script.ui.shared import container
+    from eve.client.script.ui.shared.inventory import item_columns
 
-    try:
-        from eve.client.script.ui.shared.inventory import item_columns
-    except Exception:
-        item_columns = None
+    base = container._InvContBase
+    shipped = base.OnVariantDetailsChanged, base.UpdateItem
 
-    shipped = container._InvContBase.OnVariantDetailsChanged
-
-    def OnVariantDetailsChanged(self, itemIDs):
-        if not itemIDs:
-            return
-        wanted = set(itemIDs)
-        items = getattr(self, "items", None) or ()
-        shown = [rec for rec in items if rec is not None and rec.itemID in wanted]
-        if not shown:
+    def redraw(self, recs):
+        if self.refreshingView:  # it may be past these stacks already: the client repeats it when it ends
+            self.reRefreshView = True
             return
         try:
-            for rec in shown:
-                self.UpdateItem(rec)
-            if item_columns is not None:
-                scroll = getattr(self, "scroll", None)
-                sr = getattr(scroll, "sr", None)
-                nodes = getattr(sr, "nodes", None) or ()
-                by_id = {rec.itemID: rec for rec in shown}
-                for entry in nodes:
-                    entry_item = getattr(entry, "item", None)
-                    if entry_item is None:
-                        continue
-                    rec = by_id.get(getattr(entry_item, "itemID", None))
-                    if rec is not None and not getattr(entry, "panel", None):
-                        try:
-                            entry.label = item_columns.GetItemLabel(rec, entry, 0)
-                        except Exception:
-                            pass
+            nodes = [node for row in self.scroll.sr.nodes for node in row.get("internalNodes") or (row,)
+                     if node is not None and node.get("item") is not None and node.item.itemID in recs]
+            for at, node in enumerate(nodes):
+                if at:
+                    blue.pyos.BeNice()
+                if self.destroyed:
+                    return
+                if node.viewMode != self.viewMode:  # the view is being changed, which makes new nodes
+                    return
+                data = self.GetItemData(recs[node.item.itemID], self.scroll.sr.id)
+                del data["__guid__"]  # the node keeps its class
+                node.update(data, label=None)
+                panel = node.get("panel")
+                if panel and not panel.destroyed and panel.sr.node is node:
+                    panel.Load(node)
+                elif self.viewMode != container.VIEWMODE_ICONS:
+                    node.label = item_columns.GetItemLabel(node.item, node, 0)
         except Exception:
             self.Refresh()
 
-    container._InvContBase.OnVariantDetailsChanged = OnVariantDetailsChanged
+    def OnVariantDetailsChanged(self, itemIDs):
+        wanted = set(itemIDs or ())
+        recs = {rec.itemID: rec for rec in getattr(self, "items", None) or () if rec is not None and rec.itemID in wanted}
+        if not recs:
+            return
+        if type(self).UpdateItem is UpdateItem:
+            redraw(self, recs)
+        else:  # a hold that draws its changes in a way of its own
+            for rec in recs.values():
+                self.UpdateItem(rec)
+
+    def UpdateItem(self, rec, *etc):
+        for at, known in enumerate(self.items):
+            if known is not None and known.itemID == rec.itemID:
+                self.items[at] = rec
+                break
+        redraw(self, {rec.itemID: rec})
+
+    base.OnVariantDetailsChanged, base.UpdateItem = OnVariantDetailsChanged, UpdateItem
 
     def undo():
-        container._InvContBase.OnVariantDetailsChanged = shipped
+        base.OnVariantDetailsChanged, base.UpdateItem = shipped
 
     return undo
 

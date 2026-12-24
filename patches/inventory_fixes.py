@@ -16,43 +16,45 @@ def handle_variant_details_changed(
     item_ids: Iterable[int],
     *,
     refresh_offscreen_label: Callable[[Any, Any], None] | None = None,
+    give_way: Callable[[], None] | None = None,
     on_fallback_error: Callable[[Exception], None] | None = None,
 ) -> str:
     """Drop-in logic for `_InvContBase.OnVariantDetailsChanged(self, itemIDs)`.
 
-    Instead of tearing down and rebuilding the entire container via `self.Refresh()` on every
-    single neoType stack change, updates only the matching records via `self.UpdateItem(rec)`.
-    Falls back to `self.Refresh()` if `UpdateItem` raises (for example, a latent TypeError in
-    the shipped icon-view branch when iterating `rowNode.internalNodes`).
+    Instead of rebuilding the whole container via `self.Refresh()`, goes once over the shown rows or icons and gives
+    each changed one its new data where it is. It does not call `self.UpdateItem(rec)`, which searches the whole hold
+    for every record, and which in the icon view takes the icon's position for the item's: during a refresh the two
+    can differ, and the stack then shows a second time.
 
-    If `refresh_offscreen_label` is provided, it is called as `(rec, scroll_node)` for any
-    matching scroll entry without an active panel so cached `entry.label` stays fresh for
-    sorting and text filtering before the row is scrolled into view.
+    `refresh_offscreen_label(rec, node)` is called for a changed row without an active panel, so its cached label stays
+    right for sorting and text filtering. `give_way()` (`blue.pyos.BeNice` in the client) is called between two rows, so
+    many changed stacks do not hold up the frame.
 
-    Returns `"noop"`, `"updated_in_place"`, or `"fallback_refresh"`.
+    Returns `"noop"`, `"updated_in_place"`, `"left_to_refresh"` or `"fallback_refresh"`.
     """
-    if not item_ids:
+    wanted = set(item_ids or ())
+    recs = {rec.itemID: rec for rec in getattr(container, "items", None) or () if rec is not None and rec.itemID in wanted}
+    if not recs:
         return "noop"
-    wanted = set(item_ids)
-    items = getattr(container, "items", None) or ()
-    shown = [rec for rec in items if rec is not None and rec.itemID in wanted]
-    if not shown:
-        return "noop"
+    if container.refreshingView:  # it may be past these stacks already: RefreshView repeats itself when it ends
+        container.reRefreshView = True
+        return "left_to_refresh"
     try:
-        for rec in shown:
-            container.UpdateItem(rec)
-        if refresh_offscreen_label is not None:
-            scroll = getattr(container, "scroll", None)
-            sr = getattr(scroll, "sr", None)
-            nodes = getattr(sr, "nodes", None) or ()
-            by_id = {rec.itemID: rec for rec in shown}
-            for entry in nodes:
-                entry_item = getattr(entry, "item", None)
-                if entry_item is None:
-                    continue
-                rec = by_id.get(getattr(entry_item, "itemID", None))
-                if rec is not None and not getattr(entry, "panel", None):
-                    refresh_offscreen_label(rec, entry)
+        nodes = [node for row in container.scroll.sr.nodes for node in row.get("internalNodes") or (row,)
+                 if node is not None and node.get("item") is not None and node["item"].itemID in recs]
+        for at, node in enumerate(nodes):
+            if at and give_way is not None:
+                give_way()
+            if container.destroyed or node["viewMode"] != container.viewMode:  # a change of view makes new nodes
+                return "left_to_refresh"
+            rec = recs[node["item"].itemID]
+            data = container.GetItemData(rec, container.scroll.sr.id)
+            node.update({key: value for key, value in data.items() if key != "__guid__"}, label=None)
+            panel = node.get("panel")
+            if panel is not None and not panel.destroyed and panel.sr.node is node:
+                panel.Load(node)
+            elif refresh_offscreen_label is not None:
+                refresh_offscreen_label(rec, node)
         return "updated_in_place"
     except Exception as exc:
         if on_fallback_error is not None:

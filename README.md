@@ -108,12 +108,14 @@ Where: eve/client/script/ui/shared/container.py, method _InvContBase.OnVariantDe
 
 Current behavior: when variantdetails finishes fetching updated neoType properties or continuous quantities and broadcasts OnVariantDetailsChanged(itemIDs), any open inventory container showing at least one matching itemID calls self.Refresh(), which triggers ChangeViewMode -> _ChangeViewMode -> RefreshView and tears down and rebuilds every row in the container.
 
-Change: filter self.items to the records whose itemID is in set(itemIDs) and call the container's existing self.UpdateItem(rec) method on only those records, keeping self.Refresh() as a fallback if an exception occurs.
+Change: go once over the shown rows (in the icon view, over each row's internalNodes), and give every node whose itemID is in set(itemIDs) the new data from self.GetItemData(rec), then reload its panel if it has one. Call blue.pyos.BeNice() between two nodes, and keep self.Refresh() as a fallback if an exception occurs. While self.refreshingView is set, set self.reRefreshView instead, so RefreshView repeats itself.
+
+Do not call self.UpdateItem(rec) per record, as this fix did up to v0.2.3. It searches the whole hold for each record, and in the icon view it can show a stack twice when the items were sorted another way since the icons were made. The runtime version therefore also replaces UpdateItem. See [TESTING.md](TESTING.md), section "Correction of Fix 1 after v0.2.3".
 
 Important upstream integration notes from testing:
 
-- Off-screen cached row labels: in details view, UpdateItem updates visible row panels immediately, while scroll entries below the viewport keep a stale cached entry.label until scrolled into view (at which point the panel recomputes the label on load). To keep text filtering and sorting consistent for off-screen rows, also refresh entry.label inside UpdateItem (for example entry.label = item_columns.GetItemLabel(rec, entry, 0)) or verify the sort/filter paths.
-- Icon view latent TypeError: in icon/grid view, the client's shipped UpdateItem branch raised a TypeError while iterating rowNode.internalNodes during testing. Keep the try/except fallback to self.Refresh() until that icon-view branch is fixed, or scope the in-place fast path to details/list view first.
+- Off-screen cached row labels: rows below the viewport have no panel and keep a cached entry.label until scrolled into view. To keep text filtering and sorting right for them, also set entry.label = item_columns.GetItemLabel(rec, entry, 0).
+- Icon view labels: item_columns.GetItemLabel returns a cached node.label in the icon view, so clear it with the new data.
 - Related crafting listener: frontier/digitalchemistry/client/controller.py (RecipePageController.OnVariantDetailsChanged) also clears self._candidates and re-runs _items_changed on every OnVariantDetailsChanged event. That listener was not patched here, but is worth reviewing alongside Fix 1.
 
 ### Fix 2: Do not mark neoType variant details stale on pure location or flag moves

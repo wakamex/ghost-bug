@@ -82,42 +82,74 @@ class TestRuntimeOverlay(unittest.TestCase):
         module = _install_fake_module("eve.client.script.environment.invCache", {"invCache": invCache, "invCacheContainer": invCacheContainer})
         return module, details, const, stale, waits
 
-    def test_fix1_apply_idempotent_and_revert(self):
-        class FakeCont:
-            def __init__(self):
-                self.items = [types.SimpleNamespace(itemID=10)]
-                self.updated = []
-                self.refreshes = 0
+    def test_fix1_redraws_changed_stacks_where_they_are_shown(self):
+        class Node(dict):
+            __getattr__ = dict.get
+            __setattr__ = dict.__setitem__
 
-            def UpdateItem(self, rec):
-                self.updated.append(rec.itemID)
+        class Hold:
+            viewMode, refreshingView, reRefreshView, destroyed = "icons", 0, False, False
+
+            def __init__(self, ids):
+                self.items = [types.SimpleNamespace(itemID=i, amount=0) for i in ids] + [None]
+                self.icons = [Node(item=rec, viewMode="icons", selected=rec.itemID == 11, label="old", __guid__="icon") for rec in self.items[:-1]]
+                rows = [Node(internalNodes=self.icons[:2]), Node(internalNodes=[*self.icons[2:], None])]
+                self.scroll = types.SimpleNamespace(sr=types.SimpleNamespace(nodes=rows, id=None))
+                self.loaded, self.refreshes = [], 0
+                for icon in self.icons:
+                    icon.panel = types.SimpleNamespace(destroyed=False, sr=types.SimpleNamespace(node=icon), Load=lambda node: self.loaded.append(node.item.itemID))
+
+            def GetItemData(self, rec, scroll_id):
+                return Node(item=rec, amount=rec.amount, viewMode=self.viewMode, __guid__="row")
 
             def Refresh(self):
                 self.refreshes += 1
 
+            def UpdateItem(self, rec, *etc):
+                self.Refresh()
+
             def OnVariantDetailsChanged(self, itemIDs):
                 self.Refresh()
 
-        _install_fake_module("eve.client.script.ui.shared.container", {"_InvContBase": FakeCont})
+        class Rack(Hold):
+            def UpdateItem(self, rec, *etc):
+                self.loaded.append(("own", rec.itemID))
 
-        c = FakeCont()
-        c.OnVariantDetailsChanged([10])
-        self.assertEqual(c.refreshes, 1)
+        _install_fake_module("eve.client.script.ui.shared.container", {"_InvContBase": Hold, "VIEWMODE_ICONS": "icons"})
+        _install_fake_module("eve.client.script.ui.shared.inventory.item_columns", {"GetItemLabel": lambda rec, node, new: "new"})
+        turns = []
+        _install_fake_module("blue", {"pyos": types.SimpleNamespace(BeNice=lambda: turns.append(1))})
+        shipped = Hold.OnVariantDetailsChanged, Hold.UpdateItem
+        self.assertEqual(apply_selected(["fix1_container_inplace"])["applied"], ["fix1_container_inplace"])
+        self.assertEqual(apply_selected(["fix1_container_inplace"])["already_active"], ["fix1_container_inplace"])
 
-        res1 = apply_selected(["fix1_container_inplace"])
-        self.assertTrue(res1["ok"])
-        self.assertEqual(res1["applied"], ["fix1_container_inplace"])
+        hold = Hold([10, 11, 12])
+        hold.OnVariantDetailsChanged([99])
+        self.assertEqual((hold.loaded, hold.refreshes), ([], 0))
+        hold.items.reverse()  # sorted another way while the icons are still the old ones
+        for rec in hold.items[1:]:
+            rec.amount = 5
+        hold.OnVariantDetailsChanged([11, 12])
+        self.assertEqual((hold.loaded, len(turns), hold.refreshes, len(hold.items)), ([11, 12], 1, 0, 4))
+        self.assertEqual([(i.amount, i.selected, i["__guid__"], i.label) for i in hold.icons],
+                         [(None, False, "icon", "old"), (5, True, "icon", None), (5, False, "icon", None)])
+        new = types.SimpleNamespace(itemID=10, amount=7)
+        hold.UpdateItem(new, {})
+        self.assertIs(hold.items[3], new)
+        self.assertIs(hold.icons[0].item, new)
 
-        res2 = apply_selected(["fix1_container_inplace"])
-        self.assertEqual(res2["already_active"], ["fix1_container_inplace"])
+        hold.refreshingView, hold.loaded = 1, []
+        hold.UpdateItem(new)
+        self.assertEqual((hold.reRefreshView, hold.loaded), (True, []))
+        hold.refreshingView, hold.scroll = 0, None  # whatever goes wrong ends in the client's own refresh, not in an error
+        hold.UpdateItem(new)
+        self.assertEqual(hold.refreshes, 1)
 
-        c.OnVariantDetailsChanged([10])
-        self.assertEqual(c.refreshes, 1)
-        self.assertEqual(c.updated, [10])
-
+        rack = Rack([10, 11])
+        rack.OnVariantDetailsChanged([11])
+        self.assertEqual(rack.loaded, [("own", 11)])
         sys._ghost_patcher["undos"].pop("fix1_container_inplace")()
-        c.OnVariantDetailsChanged([10])
-        self.assertEqual(c.refreshes, 2)
+        self.assertEqual((Hold.OnVariantDetailsChanged, Hold.UpdateItem), shipped)
 
     def test_fix2_overlapping_moves_lose_no_refresh(self):
         module, details, const, stale, waits = self._fake_inventory()
